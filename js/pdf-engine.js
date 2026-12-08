@@ -1,6 +1,6 @@
 import { getDocument, GlobalWorkerOptions } from '../lib/pdf.min.mjs';
 
-GlobalWorkerOptions.workerSrc = '../lib/pdf.worker.min.mjs';
+GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
 export const RENDER_SCALE = 1.5;
 
@@ -35,10 +35,17 @@ export async function renderPdfPage(pdfJsDoc, pageNum, canvas) {
   await page.render({ canvasContext: ctx, viewport }).promise;
 }
 
-export async function burnStampsToPdf(originalPdfBytes, stamps, canvasWidth, canvasHeight) {
+export async function burnStampsToPdf(originalPdfBytes, stamps, canvasWidth, canvasHeight, workflowTag = '') {
   const { PDFDocument, StandardFonts, rgb } = window.PDFLib;
   const pdfDoc = await PDFDocument.load(originalPdfBytes);
   const pages = pdfDoc.getPages();
+
+  if (workflowTag) {
+    const existing = pdfDoc.getKeywords() || '';
+    const tags = new Set(existing.split(/[\s,]+/).filter(Boolean));
+    tags.add(workflowTag);
+    pdfDoc.setKeywords([...tags]);
+  }
 
   const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);

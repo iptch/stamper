@@ -8,6 +8,8 @@ export class DriveClient {
     this.tokenClient = null;
     this.fileId = this.extractFileIdFromUrl();
     this.fileName = null;
+    this.properties = {};
+    this.userEmail = '';
   }
 
   extractFileIdFromUrl() {
@@ -63,18 +65,32 @@ export class DriveClient {
     });
   }
 
+  async fetchUserEmail() {
+    if (this.userEmail) return this.userEmail;
+    const res = await fetch(
+      'https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)',
+      { headers: { Authorization: `Bearer ${this.accessToken}` } }
+    );
+    if (!res.ok) return '';
+    const data = await res.json();
+    this.userEmail = data.user?.emailAddress || '';
+    return this.userEmail;
+  }
+
   async fetchFileMetadata(fileId = this.fileId) {
     const res = await fetch(
-      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,name,mimeType`,
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,name,mimeType,properties`,
       { headers: { Authorization: `Bearer ${this.accessToken}` } }
     );
     if (!res.ok) throw new Error(`Metadaten konnten nicht geladen werden (${res.status})`);
     const meta = await res.json();
     this.fileName = meta.name;
+    this.properties = meta.properties || {};
     return meta;
   }
 
   async downloadPdfBytes(fileId = this.fileId) {
+    await this.fetchUserEmail();
     const meta = await this.fetchFileMetadata(fileId);
     const res = await fetch(
       `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`,
@@ -82,11 +98,16 @@ export class DriveClient {
     );
     if (!res.ok) throw new Error(`PDF konnte nicht von Drive geladen werden (${res.status})`);
     const arrayBuffer = await res.arrayBuffer();
-    return { arrayBuffer, fileName: meta.name };
+    return {
+      arrayBuffer,
+      fileName: meta.name,
+      properties: this.properties,
+      userEmail: this.userEmail
+    };
   }
 
-  async uploadNewRevision(pdfBytes, fileId = this.fileId) {
-    const res = await fetch(
+  async uploadNewRevisionWithMetadata(pdfBytes, newProperties = {}, fileId = this.fileId) {
+    const mediaRes = await fetch(
       `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fileId)}?uploadType=media`,
       {
         method: 'PATCH',
@@ -97,10 +118,31 @@ export class DriveClient {
         body: pdfBytes
       }
     );
-    if (!res.ok) {
-      const errText = await res.text();
-      throw new Error(`Drive-Upload fehlgeschlagen (${res.status}): ${errText}`);
+    if (!mediaRes.ok) {
+      const errText = await mediaRes.text();
+      throw new Error(`Drive-Upload fehlgeschlagen (${mediaRes.status}): ${errText}`);
     }
-    return res.json();
+
+    if (Object.keys(newProperties).length > 0) {
+      const metaRes = await fetch(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,properties`,
+        {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${this.accessToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ properties: newProperties })
+        }
+      );
+      if (!metaRes.ok) {
+        const errText = await metaRes.text();
+        throw new Error(`Metadaten-Update fehlgeschlagen (${metaRes.status}): ${errText}`);
+      }
+      const updated = await metaRes.json();
+      this.properties = updated.properties || { ...this.properties, ...newProperties };
+    }
+
+    return this.properties;
   }
 }

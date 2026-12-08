@@ -11,39 +11,42 @@ const GOOGLE_CLIENT_ID = '1079315586858-1p2ttmpi89kahuqqr17vrk5dqn1ocsen.apps.go
 
 const FALLBACK_PRESETS = [
   {
-    id: 'kontonummer',
-    name: 'Kontonummer',
-    color: '#1d4ed8',
-    fields: [{ key: 'konto', label: 'Kontonummer', type: 'text', placeholder: 'z.B. 4200' }],
-    template: '**Konto:** {{konto}}'
-  },
-  {
-    id: 'zur-zahlung',
-    name: 'Zur Zahlung geben',
+    id: 'review',
+    name: 'Rechnung prüfen',
     color: '#15803d',
-    fields: [
-      { key: 'datum', label: 'Datum', type: 'date', default: 'TODAY' },
-      { key: 'visum', label: 'Visum', type: 'text', placeholder: 'Kürzel' }
-    ],
-    template: '**Zur Zahlung geben**\nDatum: {{datum}} | Visum: {{visum}}'
+    fields: [],
+    template: '**Leistung erhalten**\n**Rechnung geprüft**\n**zur Zahlung gegeben**\n{{datum}} {{visum}}'
   },
   {
-    id: 'freigegeben',
-    name: 'Freigegeben',
-    color: '#dc2626',
+    id: 'assignment',
+    name: 'Konto zuweisen',
+    color: '#1d4ed8',
     fields: [
-      { key: 'datum', label: 'Datum', type: 'date', default: 'TODAY' },
-      { key: 'visum', label: 'Visum', type: 'text', placeholder: 'Kürzel' }
+      { key: 'konto', label: 'Kontonummer', type: 'text', placeholder: 'z.B. 4200' }
     ],
-    template: '**Freigegeben**\nDatum: {{datum}} | Visum: {{visum}}'
+    template: '**Kontonummer:**\n{{konto}}\n{{datum}} {{visum}}'
+  },
+  {
+    id: 'approve',
+    name: 'Rechnung freigeben',
+    color: '#dc2626',
+    fields: [],
+    template: '**Rechnung formell geprüft**\n**und freigegeben**\n{{datum}} {{visum}}'
   }
 ];
 
+const PRESET_METADATA_MAP = {
+  review: { flagKey: 'reviewed', byKey: 'reviewed_by' },
+  assignment: { flagKey: 'assigned', byKey: 'assigned_by' },
+  approve: { flagKey: 'approved', byKey: 'approved_by' }
+};
+
 let presets = [];
 let activePreset = null;
-let activeColor = '#1d4ed8';
+let activeColor = '#15803d';
 let originalPdfBytes = null;
 let isDriveDocument = false;
+let currentUserEmail = '';
 let pdfJsDoc = null;
 let currentPageNum = 1;
 
@@ -86,6 +89,30 @@ function renderFormattedHtml(text) {
   }).join('\n');
 }
 
+function getRequiredPresetIdFromMetadata(properties = {}) {
+  const isReviewed = properties.reviewed === 'true';
+  const isAssigned = properties.assigned === 'true';
+
+  if (!isReviewed) return 'review';
+  if (!isAssigned) return 'assignment';
+  return 'approve';
+}
+
+function formatWorkflowBadge(fileName, properties = {}) {
+  const steps = [];
+  if (properties.reviewed === 'true') {
+    steps.push(`reviewed${properties.reviewed_by ? ` (${properties.reviewed_by})` : ''}`);
+  }
+  if (properties.assigned === 'true') {
+    steps.push(`assigned${properties.assigned_by ? ` (${properties.assigned_by})` : ''}`);
+  }
+  if (properties.approved === 'true') {
+    steps.push(`approved${properties.approved_by ? ` (${properties.approved_by})` : ''}`);
+  }
+  const suffix = steps.length ? ` [${steps.join(' · ')}]` : ' [neu]';
+  return `Drive: ${fileName}${suffix}`;
+}
+
 // --- PRESETS & DYNAMIC FIELDS ---
 async function initPresets() {
   try {
@@ -96,25 +123,37 @@ async function initPresets() {
     presets = FALLBACK_PRESETS;
   }
 
+  renderPresetOptions(null);
+  selectPreset(presets[0]?.id);
+}
+
+function renderPresetOptions(allowedPresetId = null) {
+  const visiblePresets = allowedPresetId
+    ? presets.filter(p => p.id === allowedPresetId)
+    : presets;
+
   presetSelect.innerHTML = '';
-  presets.forEach(p => {
+  visiblePresets.forEach(p => {
     const opt = document.createElement('option');
     opt.value = p.id;
     opt.textContent = p.name;
     presetSelect.appendChild(opt);
   });
 
-  selectPreset(presets[0]?.id);
+  presetSelect.disabled = visiblePresets.length <= 1;
 }
 
 function selectPreset(presetId) {
   activePreset = presets.find(p => p.id === presetId) || presets[0];
   if (!activePreset) return;
 
-  activeColor = activePreset.color || '#1d4ed8';
+  activeColor = activePreset.color || '#15803d';
   dynamicFieldsEl.innerHTML = '';
 
-  (activePreset.fields || []).forEach(field => {
+  const fields = activePreset.fields || [];
+  dynamicFieldsEl.hidden = fields.length === 0;
+
+  fields.forEach(field => {
     const wrapper = document.createElement('div');
     wrapper.className = 'field-pair';
 
@@ -127,13 +166,8 @@ function selectPreset(presetId) {
     input.id = inputId;
     input.type = field.type || 'text';
     input.dataset.key = field.key;
-
-    if (field.type === 'date') {
-      input.value = field.default === 'TODAY' ? getTodayIso() : (field.default || '');
-    } else {
-      input.value = field.default || '';
-      if (field.placeholder) input.placeholder = field.placeholder;
-    }
+    input.value = field.default || '';
+    if (field.placeholder) input.placeholder = field.placeholder;
 
     input.addEventListener('input', rebuildTemplateFromFields);
 
@@ -149,11 +183,13 @@ function rebuildTemplateFromFields() {
   if (!activePreset) return;
   let text = activePreset.template;
 
+  text = text.replaceAll('{{datum}}', formatDateSwiss(getTodayIso()));
+  text = text.replaceAll('{{visum}}', currentUserEmail || '');
+
   const inputs = dynamicFieldsEl.querySelectorAll('input[data-key]');
   inputs.forEach(input => {
     const key = input.dataset.key;
-    const val = input.type === 'date' ? formatDateSwiss(input.value) : input.value;
-    text = text.replaceAll(`{{${key}}}`, val);
+    text = text.replaceAll(`{{${key}}}`, input.value);
   });
 
   stampText.value = text;
@@ -167,10 +203,9 @@ function syncPreview() {
 }
 
 presetSelect.addEventListener('change', (e) => selectPreset(e.target.value));
-stampText.addEventListener('input', syncPreview);
 
 // --- PDF RENDERING ---
-async function openPdfBuffer(arrayBuffer, fileName, fromDrive = false) {
+async function openPdfBuffer(arrayBuffer, fileName, fromDrive = false, properties = {}) {
   originalPdfBytes = arrayBuffer;
   isDriveDocument = fromDrive;
   pdfJsDoc = await loadPdfDocument(originalPdfBytes);
@@ -193,11 +228,19 @@ async function openPdfBuffer(arrayBuffer, fileName, fromDrive = false) {
     driveAuthBtn.hidden = true;
     fileInput.hidden = true;
     driveFileBadge.hidden = false;
-    driveFileBadge.textContent = `Drive: ${fileName}`;
+
+    const requiredId = getRequiredPresetIdFromMetadata(properties);
+    renderPresetOptions(requiredId);
+    selectPreset(requiredId);
+
+    driveFileBadge.textContent = formatWorkflowBadge(fileName, properties);
+
     applySaveBtn.disabled = false;
-    statusEl.textContent = 'Stempel platzieren & „Stempel in Drive speichern“ klicken.';
+    statusEl.textContent = `Nächster Schritt: „${activePreset.name}“ platzieren & speichern.`;
   } else {
     driveFileBadge.hidden = true;
+    renderPresetOptions(null);
+    selectPreset(presets[0]?.id);
     applySaveBtn.disabled = true;
     statusEl.textContent = 'Lokale Vorschau (Speichern nur für Google Drive-Dateien aktiv).';
   }
@@ -219,15 +262,17 @@ async function loadDriveDocument({ silent = false } = {}) {
     await drive.requestToken({ silent });
     driveAuthBtn.hidden = true;
 
+    currentUserEmail = await drive.fetchUserEmail();
+
     if (drive.isDriveLaunch) {
-      statusEl.textContent = 'PDF wird aus Google Drive geladen...';
-      const { arrayBuffer, fileName } = await drive.downloadPdfBytes();
-      await openPdfBuffer(arrayBuffer, fileName, true);
+      statusEl.textContent = 'PDF und Metadaten werden aus Google Drive geladen...';
+      const { arrayBuffer, fileName, properties } = await drive.downloadPdfBytes();
+      await openPdfBuffer(arrayBuffer, fileName, true, properties);
     } else {
-      statusEl.textContent = 'Mit Google Drive verbunden. Öffne eine PDF-Datei in Drive („Öffnen mit“).';
+      rebuildTemplateFromFields();
+      statusEl.textContent = `Verbunden als ${currentUserEmail}. Öffne eine PDF-Datei in Drive („Öffnen mit“).`;
     }
   } catch {
-    // Silent login failed (first visit or expired session) -> show manual connect button
     driveAuthBtn.hidden = false;
     driveAuthBtn.disabled = false;
     statusEl.textContent = 'Bitte auf „Mit Google Drive verbinden“ klicken.';
@@ -236,9 +281,9 @@ async function loadDriveDocument({ silent = false } = {}) {
 
 driveAuthBtn.addEventListener('click', () => loadDriveDocument({ silent: false }));
 
-// --- APPLY STAMP & SAVE REVISION TO GOOGLE DRIVE ---
+// --- APPLY STAMP & SAVE REVISION + METADATA TO GOOGLE DRIVE ---
 applySaveBtn.addEventListener('click', async () => {
-  if (!isDriveDocument || !drive.isDriveLaunch || !originalPdfBytes) return;
+  if (!isDriveDocument || !drive.isDriveLaunch || !originalPdfBytes || !activePreset) return;
   if (!(stampText.value || '').trim()) {
     statusEl.textContent = 'Bitte zuerst Stempeltext eingeben.';
     return;
@@ -246,8 +291,10 @@ applySaveBtn.addEventListener('click', async () => {
 
   try {
     applySaveBtn.disabled = true;
-    statusEl.textContent = 'Stempel wird angewendet und in Google Drive gespeichert...';
+    statusEl.textContent = 'Stempel und Metadaten werden in Google Drive gespeichert...';
 
+    const metaConfig = PRESET_METADATA_MAP[activePreset.id];
+    const metaTag = metaConfig?.flagKey || '';
     const canvas = document.getElementById('pdf-canvas');
     const currentStamp = [{
       pageNum: currentPageNum,
@@ -263,17 +310,23 @@ applySaveBtn.addEventListener('click', async () => {
       originalPdfBytes,
       currentStamp,
       canvas.width,
-      canvas.height
+      canvas.height,
+      metaTag
     );
 
-    await drive.uploadNewRevision(modifiedPdfBytes);
+    const newProps = metaConfig
+      ? {
+          [metaConfig.flagKey]: 'true',
+          [metaConfig.byKey]: currentUserEmail || 'unknown'
+        }
+      : {};
 
-    // Reload the newly stamped PDF onto the canvas so the burned stamp is immediately visible
+    const updatedProperties = await drive.uploadNewRevisionWithMetadata(modifiedPdfBytes, newProps);
+
     originalPdfBytes = modifiedPdfBytes.buffer;
     pdfJsDoc = await loadPdfDocument(originalPdfBytes);
     await showPage(currentPageNum);
 
-    // Nudge the active stamp box down so a second stamp doesn't overlap the saved one
     const container = document.getElementById('page-container');
     const nextTop = Math.min(
       stampBox.offsetTop + stampBox.offsetHeight + 14,
@@ -281,7 +334,12 @@ applySaveBtn.addEventListener('click', async () => {
     );
     stampBox.style.top = `${Math.max(0, nextTop)}px`;
 
-    statusEl.textContent = 'Stempel gespeichert (neue Revision in Google Drive)!';
+    const nextRequiredId = getRequiredPresetIdFromMetadata(updatedProperties);
+    renderPresetOptions(nextRequiredId);
+    selectPreset(nextRequiredId);
+
+    driveFileBadge.textContent = formatWorkflowBadge(drive.fileName, updatedProperties);
+    statusEl.textContent = `Gespeichert (${metaTag} von ${currentUserEmail})! Nächster Schritt: „${activePreset.name}“.`;
   } catch (err) {
     statusEl.textContent = err.message || 'Fehler beim Speichern in Google Drive.';
   } finally {
@@ -296,7 +354,7 @@ async function loadLocalFile(file) {
     return;
   }
   const buffer = await file.arrayBuffer();
-  await openPdfBuffer(buffer, file.name, false);
+  await openPdfBuffer(buffer, file.name, false, {});
 }
 
 fileInput.addEventListener('change', (e) => {

@@ -128,16 +128,29 @@ main {
   background: #faf9fd;
   color: var(--muted);
 }
-.controls-panel button.secondary {
+.file-controls {
+  align-content: start;
+}
+.controls-panel button.drive-btn {
   width: 100%;
-  border-color: var(--ipt-indigo);
-  background: #f0eef9;
-  color: var(--ipt-blue);
+  border-color: var(--ipt-blue);
+  background: var(--ipt-blue);
+  color: #fff;
   font-weight: 700;
   cursor: pointer;
 }
-.controls-panel button.secondary:hover:not(:disabled) {
-  background: #e3dff5;
+.controls-panel button.drive-btn:hover:not(:disabled) {
+  background: var(--ipt-indigo);
+}
+.drive-badge {
+  width: 100%;
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: #eef2ff;
+  color: var(--ipt-blue);
+  font-size: 12px;
+  font-weight: 600;
+  word-break: break-word;
 }
 .controls-panel button.primary {
   width: 100%;
@@ -211,8 +224,8 @@ main {
 #stamp-box {
   top: 40px;
   left: 40px;
-  border: 2.5px solid #1d4ed8;
-  color: #1d4ed8;
+  border: 2.5px solid #15803d;
+  color: #15803d;
   cursor: move;
   background: rgba(255, 255, 255, 0.85);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
@@ -230,32 +243,4 @@ main {
   .control-group { padding: 9px; }
   #workspace { min-height: 340px; padding: 18px; }
   #empty-state { padding: 36px 18px; }
-}
-
-.file-controls {
-  align-content: start;
-}
-.controls-panel button.drive-btn {
-  width: 100%;
-  border-color: var(--ipt-blue);
-  background: var(--ipt-blue);
-  color: #fff;
-  font-weight: 700;
-  cursor: pointer;
-}
-.controls-panel button.drive-btn:hover:not(:disabled) {
-  background: var(--ipt-indigo);
-}
-.drive-badge {
-  width: 100%;
-  padding: 6px 9px;
-  border-radius: 6px;
-  background: #eef2ff;
-  color: var(--ipt-blue);
-  font-size: 12px;
-  font-weight: 600;
-  word-break: break-word;
-}
-#save-drive-btn {
-  width: 100%;
 }

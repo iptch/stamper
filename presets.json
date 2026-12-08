@@ -1,7 +1,14 @@
 [
   {
-    "id": "kontonummer",
-    "name": "Kontonummer",
+    "id": "review",
+    "name": "Rechnung prüfen",
+    "color": "#15803d",
+    "fields": [],
+    "template": "**Leistung erhalten**\n**Rechnung geprüft**\n**zur Zahlung gegeben**\n{{datum}} {{visum}}"
+  },
+  {
+    "id": "assignment",
+    "name": "Konto zuweisen",
     "color": "#1d4ed8",
     "fields": [
       {
@@ -11,46 +18,13 @@
         "placeholder": "z.B. 4200"
       }
     ],
-    "template": "**Kontonummer:** {{konto}}"
+    "template": "**Kontonummer:**\n{{konto}}\n{{datum}} {{visum}}"
   },
   {
-    "id": "zur-zahlung",
-    "name": "Zur Zahlung geben",
-    "color": "#15803d",
-    "fields": [
-      {
-        "key": "datum",
-        "label": "Datum",
-        "type": "date",
-        "default": "TODAY"
-      },
-      {
-        "key": "visum",
-        "label": "Visum",
-        "type": "text",
-        "placeholder": "Kürzel"
-      }
-    ],
-    "template": "**Leistung erhalten**\n**Rechnung geprüft**\n**zur Zahlung gegeben**\n{{datum}} {{visum}}"
-  },
-  {
-    "id": "freigegeben",
-    "name": "Freigegeben",
+    "id": "approve",
+    "name": "Rechnung freigeben",
     "color": "#dc2626",
-    "fields": [
-      {
-        "key": "datum",
-        "label": "Datum",
-        "type": "date",
-        "default": "TODAY"
-      },
-      {
-        "key": "visum",
-        "label": "Visum",
-        "type": "text",
-        "placeholder": "Kürzel"
-      }
-    ],
+    "fields": [],
     "template": "**Rechnung formell geprüft**\n**und freigegeben**\n{{datum}} {{visum}}"
   }
 ]
