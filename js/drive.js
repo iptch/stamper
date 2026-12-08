@@ -143,11 +143,10 @@ export class DriveClient {
     const appId = this.clientId.split('-')[0];
 
     return new Promise((resolve) => {
-      const folderView = new window.google.picker.DocsView(window.google.picker.ViewId.FOLDERS)
+      const folderView = new window.google.picker.DocsView()
         .setIncludeFolders(true)
         .setSelectFolderEnabled(true)
-        .setEnableDrives(true)
-        .setMimeTypes('application/vnd.google-apps.folder');
+        .setEnableDrives(true);
 
       const picker = new window.google.picker.PickerBuilder()
         .setTitle('Zielordner in Google Drive auswählen')
@@ -176,7 +175,7 @@ export class DriveClient {
       picker.setVisible(true);
     });
   }
-  
+
   async ensureUserLoaded() {
     await this.fetchUserEmail();
     await this.fetchUserGroups(this.userEmail);
