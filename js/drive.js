@@ -139,6 +139,9 @@ export class DriveClient {
     }
     await this._loadPickerApi();
 
+    // Numeric Google Cloud Project ID is the prefix before '-' in clientId (1079315586858)
+    const appId = this.clientId.split('-')[0];
+
     return new Promise((resolve) => {
       const folderView = new window.google.picker.DocsView(window.google.picker.ViewId.FOLDERS)
         .setIncludeFolders(true)
@@ -148,6 +151,7 @@ export class DriveClient {
 
       const picker = new window.google.picker.PickerBuilder()
         .setTitle('Zielordner in Google Drive auswählen')
+        .setAppId(appId)
         .setOrigin(window.location.origin)
         .setOAuthToken(this.accessToken)
         .setDeveloperKey(this.apiKey)
