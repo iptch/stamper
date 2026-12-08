@@ -7,7 +7,7 @@ import {
 import { DriveClient } from './drive.js';
 
 // === KONFIGURATION ===
-const GOOGLE_CLIENT_ID = 'YOUR_GOOGLE_CLOUD_CLIENT_ID.apps.googleusercontent.com';
+const GOOGLE_CLIENT_ID = '1079315586858-1p2ttmpi89kahuqqr17vrk5dqn1ocsen.apps.googleusercontent.com';
 
 const FALLBACK_PRESETS = [
   {
