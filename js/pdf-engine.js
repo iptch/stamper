@@ -26,6 +26,22 @@ export async function loadPdfDocument(arrayBuffer) {
   return getDocument({ data: arrayBuffer.slice(0) }).promise;
 }
 
+export async function readPdfWorkflowTags(arrayBuffer) {
+  try {
+    const { PDFDocument } = window.PDFLib;
+    const pdfDoc = await PDFDocument.load(arrayBuffer);
+    const keywords = pdfDoc.getKeywords() || '';
+    const tags = new Set(keywords.split(/[\s,]+/).filter(Boolean));
+    return {
+      reviewed: tags.has('reviewed') ? 'true' : undefined,
+      assigned: tags.has('assigned') ? 'true' : undefined,
+      approved: tags.has('approved') ? 'true' : undefined
+    };
+  } catch {
+    return {};
+  }
+}
+
 export async function renderPdfPage(pdfJsDoc, pageNum, canvas) {
   const page = await pdfJsDoc.getPage(pageNum);
   const viewport = page.getViewport({ scale: RENDER_SCALE });

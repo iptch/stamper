@@ -1,6 +1,7 @@
 import {
   parseFormattedLine,
   loadPdfDocument,
+  readPdfWorkflowTags,
   renderPdfPage,
   burnStampsToPdf
 } from './pdf-engine.js';
@@ -21,8 +22,8 @@ const FALLBACK_PRESETS = [
     id: 'assignment',
     name: 'Konto zuweisen',
     color: '#1d4ed8',
-    allowedUsers: [],
-    allowedGroups: [],
+    allowedUsers: ['michael.wachter@ipt.ch'],
+    allowedGroups: ['fa@ipt.ch'],
     fields: [
       { key: 'konto', label: 'Kontonummer', type: 'text', placeholder: 'z.B. 4200' }
     ],
@@ -32,8 +33,8 @@ const FALLBACK_PRESETS = [
     id: 'approve',
     name: 'Rechnung freigeben',
     color: '#dc2626',
-    allowedUsers: [],
-    allowedGroups: [],
+    allowedUsers: ['michael.wachter@ipt.ch'],
+    allowedGroups: ['fa@ipt.ch'],
     fields: [],
     template: '**Rechnung formell geprüft**\n**und freigegeben**\n{{datum}} {{visum}}'
   }
@@ -50,6 +51,8 @@ let activePreset = null;
 let activeColor = '#15803d';
 let originalPdfBytes = null;
 let isDriveDocument = false;
+let workflowCompleted = false;
+let currentWorkflowProperties = {};
 let currentUserEmail = '';
 let currentUserGroups = [];
 let pdfJsDoc = null;
@@ -99,10 +102,10 @@ function getRequiredPresetIdFromMetadata(properties = {}) {
   const isAssigned = properties.assigned === 'true';
   const isApproved = properties.approved === 'true';
 
+  if (isApproved) return null;
   if (!isReviewed) return 'review';
   if (!isAssigned) return 'assignment';
-  if (!isApproved) return 'approve';
-  return null;
+  return 'approve';
 }
 
 function isUserAllowedForPreset(preset, email, groups = []) {
@@ -111,7 +114,6 @@ function isUserAllowedForPreset(preset, email, groups = []) {
   const allowedUsers = Array.isArray(preset.allowedUsers) ? preset.allowedUsers : [];
   const allowedGroups = Array.isArray(preset.allowedGroups) ? preset.allowedGroups : [];
 
-  // Unrestricted if neither allowedUsers nor allowedGroups is configured
   if (allowedUsers.length === 0 && allowedGroups.length === 0) return true;
 
   const normalizedEmail = (email || '').trim().toLowerCase();
@@ -140,6 +142,11 @@ function formatWorkflowBadge(fileName, properties = {}) {
   }
   const suffix = steps.length ? ` [${steps.join(' · ')}]` : ' [neu]';
   return `Drive: ${fileName}${suffix}`;
+}
+
+function setStampBoxVisible(visible) {
+  stampBox.hidden = !visible;
+  stampBox.style.display = visible ? 'block' : 'none';
 }
 
 // --- PRESETS & DYNAMIC FIELDS ---
@@ -187,7 +194,7 @@ function clearActiveStampUI() {
   dynamicFieldsEl.innerHTML = '';
   dynamicFieldsEl.hidden = true;
   stampText.value = '';
-  stampBox.hidden = true;
+  setStampBoxVisible(false);
   applySaveBtn.disabled = true;
 }
 
@@ -257,26 +264,29 @@ function syncPreview() {
 
 presetSelect.addEventListener('change', (e) => selectPreset(e.target.value));
 
-// Applies workflow state & user/group permissions to the UI
 function applyDriveWorkflowState(properties = {}) {
-  const requiredId = getRequiredPresetIdFromMetadata(properties);
+  currentWorkflowProperties = { ...properties };
+  const requiredId = getRequiredPresetIdFromMetadata(currentWorkflowProperties);
 
+  // Workflow finished (approved === 'true') -> permanently lock UI
   if (!requiredId) {
+    workflowCompleted = true;
     renderPresetOptions(null, true);
     clearActiveStampUI();
-    statusEl.textContent = 'Workflow abgeschlossen: Alle Stempel wurden bereits angebracht.';
+    statusEl.textContent = 'Workflow abgeschlossen: Rechnung ist bereits freigegeben.';
     return;
   }
 
+  workflowCompleted = false;
   renderPresetOptions(requiredId, false);
   selectPreset(requiredId);
 
   if (isUserAllowedForPreset(activePreset, currentUserEmail, currentUserGroups)) {
-    stampBox.hidden = false;
+    setStampBoxVisible(true);
     applySaveBtn.disabled = false;
     statusEl.textContent = `Nächster Schritt: „${activePreset.name}“ platzieren & speichern.`;
   } else {
-    stampBox.hidden = true;
+    setStampBoxVisible(false);
     applySaveBtn.disabled = true;
     dynamicFieldsEl.querySelectorAll('input').forEach(el => { el.disabled = true; });
     statusEl.textContent = `Keine Berechtigung für „${activePreset.name}“ (angemeldet als ${currentUserEmail}).`;
@@ -307,12 +317,17 @@ async function openPdfBuffer(arrayBuffer, fileName, fromDrive = false, propertie
     driveAuthBtn.hidden = true;
     fileInput.hidden = true;
     driveFileBadge.hidden = false;
-    driveFileBadge.textContent = formatWorkflowBadge(fileName, properties);
 
-    applyDriveWorkflowState(properties);
+    // Combine Drive properties with internal PDF Keywords as fallback
+    const pdfTags = await readPdfWorkflowTags(originalPdfBytes);
+    const mergedProps = { ...pdfTags, ...properties };
+
+    driveFileBadge.textContent = formatWorkflowBadge(fileName, mergedProps);
+    applyDriveWorkflowState(mergedProps);
   } else {
+    workflowCompleted = false;
     driveFileBadge.hidden = true;
-    stampBox.hidden = false;
+    setStampBoxVisible(true);
     renderPresetOptions(null, false);
     selectPreset(presets[0]?.id);
     applySaveBtn.disabled = true;
@@ -358,6 +373,12 @@ driveAuthBtn.addEventListener('click', () => loadDriveDocument({ silent: false }
 
 // --- APPLY STAMP & SAVE REVISION + METADATA TO GOOGLE DRIVE ---
 applySaveBtn.addEventListener('click', async () => {
+  if (workflowCompleted || currentWorkflowProperties.approved === 'true') {
+    statusEl.textContent = 'Workflow bereits abgeschlossen.';
+    applySaveBtn.disabled = true;
+    setStampBoxVisible(false);
+    return;
+  }
   if (!isDriveDocument || !drive.isDriveLaunch || !originalPdfBytes || !activePreset) return;
   if (!isUserAllowedForPreset(activePreset, currentUserEmail, currentUserGroups)) {
     statusEl.textContent = `Keine Berechtigung für „${activePreset.name}“.`;
@@ -401,6 +422,7 @@ applySaveBtn.addEventListener('click', async () => {
       : {};
 
     const updatedProperties = await drive.uploadNewRevisionWithMetadata(modifiedPdfBytes, newProps);
+    const mergedProps = { ...currentWorkflowProperties, ...newProps, ...updatedProperties };
 
     originalPdfBytes = modifiedPdfBytes.buffer;
     pdfJsDoc = await loadPdfDocument(originalPdfBytes);
@@ -413,10 +435,10 @@ applySaveBtn.addEventListener('click', async () => {
     );
     stampBox.style.top = `${Math.max(0, nextTop)}px`;
 
-    driveFileBadge.textContent = formatWorkflowBadge(drive.fileName, updatedProperties);
-    applyDriveWorkflowState(updatedProperties);
+    driveFileBadge.textContent = formatWorkflowBadge(drive.fileName, mergedProps);
+    applyDriveWorkflowState(mergedProps);
   } catch (err) {
-    applySaveBtn.disabled = false;
+    if (!workflowCompleted) applySaveBtn.disabled = false;
     statusEl.textContent = err.message || 'Fehler beim Speichern in Google Drive.';
   }
 });
@@ -445,12 +467,13 @@ workspace.addEventListener('drop', (e) => {
 // --- DRAGGABLE ACTIVE STAMP ---
 let isDragging = false, offsetX = 0, offsetY = 0;
 stampBox.addEventListener('mousedown', (e) => {
+  if (workflowCompleted) return;
   isDragging = true;
   offsetX = e.clientX - stampBox.offsetLeft;
   offsetY = e.clientY - stampBox.offsetTop;
 });
 window.addEventListener('mousemove', (e) => {
-  if (!isDragging) return;
+  if (!isDragging || workflowCompleted) return;
   const container = document.getElementById('page-container');
   const maxX = container.offsetWidth - stampBox.offsetWidth;
   const maxY = container.offsetHeight - stampBox.offsetHeight;
