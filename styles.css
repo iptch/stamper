@@ -1,4 +1,5 @@
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 :root {
   color-scheme: light;
   --ipt-blue: #24178f;
@@ -141,6 +142,17 @@ main {
 }
 .controls-panel button.drive-btn:hover:not(:disabled) {
   background: var(--ipt-indigo);
+}
+.controls-panel button.secondary {
+  width: 100%;
+  border-color: var(--ipt-indigo);
+  background: #f0eef9;
+  color: var(--ipt-blue);
+  font-weight: 600;
+  cursor: pointer;
+}
+.controls-panel button.secondary:hover:not(:disabled) {
+  background: #e3dff5;
 }
 .drive-badge {
   width: 100%;

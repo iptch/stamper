@@ -9,6 +9,7 @@ import { DriveClient } from './drive.js';
 
 // === KONFIGURATION ===
 const GOOGLE_CLIENT_ID = '1079315586858-1p2ttmpi89kahuqqr17vrk5dqn1ocsen.apps.googleusercontent.com';
+const GOOGLE_API_KEY = 'YOUR_GOOGLE_PICKER_API_KEY';
 
 const FALLBACK_PRESETS = [
   {
@@ -50,7 +51,8 @@ let presets = [];
 let activePreset = null;
 let activeColor = '#15803d';
 let originalPdfBytes = null;
-let isDriveDocument = false;
+let currentFileName = 'rechnung.pdf';
+let isExistingDriveFile = false;
 let workflowCompleted = false;
 let currentWorkflowProperties = {};
 let currentUserEmail = '';
@@ -63,13 +65,14 @@ const dynamicFieldsEl = document.getElementById('dynamic-fields');
 const stampText = document.getElementById('stamp-text');
 const stampBox = document.getElementById('stamp-box');
 const applySaveBtn = document.getElementById('apply-save-btn');
+const pickFolderBtn = document.getElementById('pick-folder-btn');
 const driveAuthBtn = document.getElementById('drive-auth-btn');
 const driveFileBadge = document.getElementById('drive-file-badge');
 const fileInput = document.getElementById('file-input');
 const emptyStateMsg = document.getElementById('empty-state-msg');
 const statusEl = document.getElementById('status');
 
-const drive = new DriveClient(GOOGLE_CLIENT_ID, (msg) => {
+const drive = new DriveClient(GOOGLE_CLIENT_ID, GOOGLE_API_KEY, (msg) => {
   statusEl.textContent = msg;
 });
 
@@ -129,7 +132,11 @@ function isUserAllowedForPreset(preset, email, groups = []) {
   return false;
 }
 
-function formatWorkflowBadge(fileName, properties = {}) {
+function formatWorkflowBadge(fileName, properties = {}, isNewUpload = false) {
+  if (isNewUpload) {
+    const folderLabel = drive.targetFolderName ? ` → Ordner: ${drive.targetFolderName}` : ' → Meine Ablage';
+    return `Neuer Upload: ${fileName}${folderLabel}`;
+  }
   const steps = [];
   if (properties.reviewed === 'true') {
     steps.push(`reviewed${properties.reviewed_by ? ` (${properties.reviewed_by})` : ''}`);
@@ -264,15 +271,15 @@ function syncPreview() {
 
 presetSelect.addEventListener('change', (e) => selectPreset(e.target.value));
 
-function applyDriveWorkflowState(properties = {}) {
+function applyWorkflowState(properties = {}, isNewLocalUpload = false) {
   currentWorkflowProperties = { ...properties };
   const requiredId = getRequiredPresetIdFromMetadata(currentWorkflowProperties);
 
-  // Workflow finished (approved === 'true') -> permanently lock UI
   if (!requiredId) {
     workflowCompleted = true;
     renderPresetOptions(null, true);
     clearActiveStampUI();
+    pickFolderBtn.hidden = true;
     statusEl.textContent = 'Workflow abgeschlossen: Rechnung ist bereits freigegeben.';
     return;
   }
@@ -281,10 +288,26 @@ function applyDriveWorkflowState(properties = {}) {
   renderPresetOptions(requiredId, false);
   selectPreset(requiredId);
 
+  if (!drive.isAuthenticated) {
+    setStampBoxVisible(true);
+    pickFolderBtn.hidden = true;
+    applySaveBtn.disabled = true;
+    applySaveBtn.textContent = 'Zuerst mit Google Drive verbinden';
+    statusEl.textContent = 'Bitte zuerst oben auf „Mit Google Drive verbinden“ klicken.';
+    return;
+  }
+
+  pickFolderBtn.hidden = !isNewLocalUpload;
+
   if (isUserAllowedForPreset(activePreset, currentUserEmail, currentUserGroups)) {
     setStampBoxVisible(true);
     applySaveBtn.disabled = false;
-    statusEl.textContent = `Nächster Schritt: „${activePreset.name}“ platzieren & speichern.`;
+    applySaveBtn.textContent = isNewLocalUpload
+      ? 'In Drive hochladen & speichern'
+      : 'Stempel in Drive speichern';
+    statusEl.textContent = isNewLocalUpload
+      ? `Zielordner wählen (optional), Stempel „${activePreset.name}“ platzieren & hochladen.`
+      : `Nächster Schritt: „${activePreset.name}“ platzieren & speichern.`;
   } else {
     setStampBoxVisible(false);
     applySaveBtn.disabled = true;
@@ -293,10 +316,29 @@ function applyDriveWorkflowState(properties = {}) {
   }
 }
 
+// --- GOOGLE PICKER FOLDER SELECTION ---
+pickFolderBtn.addEventListener('click', async () => {
+  if (!drive.isAuthenticated) return;
+  try {
+    pickFolderBtn.disabled = true;
+    const picked = await drive.openFolderPicker();
+    if (picked) {
+      pickFolderBtn.textContent = `Ordner: ${picked.name}`;
+      driveFileBadge.textContent = formatWorkflowBadge(currentFileName, currentWorkflowProperties, true);
+      statusEl.textContent = `Zielordner „${picked.name}“ ausgewählt.`;
+    }
+  } catch (err) {
+    statusEl.textContent = err.message || 'Ordnerauswahl fehlgeschlagen.';
+  } finally {
+    pickFolderBtn.disabled = false;
+  }
+});
+
 // --- PDF RENDERING ---
-async function openPdfBuffer(arrayBuffer, fileName, fromDrive = false, properties = {}) {
+async function openPdfBuffer(arrayBuffer, fileName, existingDriveFile = false, properties = {}) {
   originalPdfBytes = arrayBuffer;
-  isDriveDocument = fromDrive;
+  currentFileName = fileName;
+  isExistingDriveFile = existingDriveFile;
   pdfJsDoc = await loadPdfDocument(originalPdfBytes);
 
   const pageSelect = document.getElementById('page-select');
@@ -313,25 +355,20 @@ async function openPdfBuffer(arrayBuffer, fileName, fromDrive = false, propertie
   document.getElementById('empty-state').style.display = 'none';
   document.getElementById('page-container').style.display = 'block';
 
-  if (fromDrive) {
+  const pdfTags = await readPdfWorkflowTags(originalPdfBytes);
+  const mergedProps = { ...pdfTags, ...properties };
+
+  if (existingDriveFile) {
     driveAuthBtn.hidden = true;
     fileInput.hidden = true;
+    pickFolderBtn.hidden = true;
     driveFileBadge.hidden = false;
-
-    // Combine Drive properties with internal PDF Keywords as fallback
-    const pdfTags = await readPdfWorkflowTags(originalPdfBytes);
-    const mergedProps = { ...pdfTags, ...properties };
-
-    driveFileBadge.textContent = formatWorkflowBadge(fileName, mergedProps);
-    applyDriveWorkflowState(mergedProps);
+    driveFileBadge.textContent = formatWorkflowBadge(fileName, mergedProps, false);
+    applyWorkflowState(mergedProps, false);
   } else {
-    workflowCompleted = false;
-    driveFileBadge.hidden = true;
-    setStampBoxVisible(true);
-    renderPresetOptions(null, false);
-    selectPreset(presets[0]?.id);
-    applySaveBtn.disabled = true;
-    statusEl.textContent = 'Lokale Vorschau (Speichern nur für Google Drive-Dateien aktiv).';
+    driveFileBadge.hidden = false;
+    driveFileBadge.textContent = formatWorkflowBadge(fileName, mergedProps, true);
+    applyWorkflowState(mergedProps, true);
   }
 
   await showPage(1);
@@ -344,23 +381,26 @@ async function showPage(pageNum) {
 }
 
 // --- GOOGLE DRIVE AUTH & LOAD ---
-async function loadDriveDocument({ silent = false } = {}) {
+async function initDriveSession({ silent = false } = {}) {
   try {
     driveAuthBtn.disabled = true;
     statusEl.textContent = 'Verbinde mit Google Drive...';
     await drive.requestToken({ silent });
     driveAuthBtn.hidden = true;
 
-    currentUserEmail = await drive.fetchUserEmail();
-    currentUserGroups = await drive.fetchUserGroups(currentUserEmail);
+    const userInfo = await drive.ensureUserLoaded();
+    currentUserEmail = userInfo.userEmail;
+    currentUserGroups = userInfo.userGroups;
 
     if (drive.isDriveLaunch) {
       statusEl.textContent = 'PDF und Metadaten werden aus Google Drive geladen...';
       const { arrayBuffer, fileName, properties } = await drive.downloadPdfBytes();
       await openPdfBuffer(arrayBuffer, fileName, true, properties);
+    } else if (originalPdfBytes) {
+      applyWorkflowState(currentWorkflowProperties, !isExistingDriveFile);
     } else {
       rebuildTemplateFromFields();
-      statusEl.textContent = `Verbunden als ${currentUserEmail}. Öffne eine PDF-Datei in Drive („Öffnen mit“).`;
+      statusEl.textContent = `Verbunden als ${currentUserEmail}. PDF hierhin ziehen oder oben auswählen.`;
     }
   } catch {
     driveAuthBtn.hidden = false;
@@ -369,9 +409,9 @@ async function loadDriveDocument({ silent = false } = {}) {
   }
 }
 
-driveAuthBtn.addEventListener('click', () => loadDriveDocument({ silent: false }));
+driveAuthBtn.addEventListener('click', () => initDriveSession({ silent: false }));
 
-// --- APPLY STAMP & SAVE REVISION + METADATA TO GOOGLE DRIVE ---
+// --- APPLY STAMP & SAVE (NEW FILE UPLOAD OR EXISTING FILE REVISION) ---
 applySaveBtn.addEventListener('click', async () => {
   if (workflowCompleted || currentWorkflowProperties.approved === 'true') {
     statusEl.textContent = 'Workflow bereits abgeschlossen.';
@@ -379,7 +419,7 @@ applySaveBtn.addEventListener('click', async () => {
     setStampBoxVisible(false);
     return;
   }
-  if (!isDriveDocument || !drive.isDriveLaunch || !originalPdfBytes || !activePreset) return;
+  if (!drive.isAuthenticated || !originalPdfBytes || !activePreset) return;
   if (!isUserAllowedForPreset(activePreset, currentUserEmail, currentUserGroups)) {
     statusEl.textContent = `Keine Berechtigung für „${activePreset.name}“.`;
     return;
@@ -390,8 +430,21 @@ applySaveBtn.addEventListener('click', async () => {
   }
 
   try {
+    // If uploading a new local file and no folder was chosen yet, prompt Google Picker automatically
+    if (!isExistingDriveFile && !drive.targetFolderId) {
+      statusEl.textContent = 'Bitte Zielordner in Google Drive auswählen...';
+      const picked = await drive.openFolderPicker();
+      if (!picked) {
+        statusEl.textContent = 'Upload abgebrochen (kein Zielordner ausgewählt).';
+        return;
+      }
+      pickFolderBtn.textContent = `Ordner: ${picked.name}`;
+    }
+
     applySaveBtn.disabled = true;
-    statusEl.textContent = 'Stempel und Metadaten werden in Google Drive gespeichert...';
+    statusEl.textContent = isExistingDriveFile
+      ? 'Stempel und Metadaten werden in Google Drive gespeichert...'
+      : 'Gestempeltes PDF wird in Google Drive hochgeladen...';
 
     const metaConfig = PRESET_METADATA_MAP[activePreset.id];
     const metaTag = metaConfig?.flagKey || '';
@@ -421,7 +474,22 @@ applySaveBtn.addEventListener('click', async () => {
         }
       : {};
 
-    const updatedProperties = await drive.uploadNewRevisionWithMetadata(modifiedPdfBytes, newProps);
+    let updatedProperties;
+    if (isExistingDriveFile) {
+      updatedProperties = await drive.uploadNewRevisionWithMetadata(modifiedPdfBytes, newProps);
+    } else {
+      const created = await drive.createNewPdfInDrive(
+        modifiedPdfBytes,
+        currentFileName,
+        newProps,
+        drive.targetFolderId
+      );
+      isExistingDriveFile = true;
+      fileInput.hidden = true;
+      pickFolderBtn.hidden = true;
+      updatedProperties = created.properties || newProps;
+    }
+
     const mergedProps = { ...currentWorkflowProperties, ...newProps, ...updatedProperties };
 
     originalPdfBytes = modifiedPdfBytes.buffer;
@@ -435,16 +503,16 @@ applySaveBtn.addEventListener('click', async () => {
     );
     stampBox.style.top = `${Math.max(0, nextTop)}px`;
 
-    driveFileBadge.textContent = formatWorkflowBadge(drive.fileName, mergedProps);
-    applyDriveWorkflowState(mergedProps);
+    driveFileBadge.textContent = formatWorkflowBadge(drive.fileName || currentFileName, mergedProps, false);
+    applyWorkflowState(mergedProps, false);
   } catch (err) {
     if (!workflowCompleted) applySaveBtn.disabled = false;
     statusEl.textContent = err.message || 'Fehler beim Speichern in Google Drive.';
   }
 });
 
-// --- LOCAL FILE PREVIEW FALLBACK ---
-async function loadLocalFile(file) {
+// --- DIRECT LOCAL PDF UPLOAD & DRAG-AND-DROP SHORTCUT ---
+async function handleLocalFileSelection(file) {
   if (!file || file.type !== 'application/pdf') {
     statusEl.textContent = 'Bitte eine gültige PDF-Datei auswählen.';
     return;
@@ -454,14 +522,14 @@ async function loadLocalFile(file) {
 }
 
 fileInput.addEventListener('change', (e) => {
-  if (e.target.files[0]) loadLocalFile(e.target.files[0]);
+  if (e.target.files[0]) handleLocalFileSelection(e.target.files[0]);
 });
 
 const workspace = document.getElementById('workspace');
 workspace.addEventListener('dragover', (e) => e.preventDefault());
 workspace.addEventListener('drop', (e) => {
   e.preventDefault();
-  if (e.dataTransfer.files[0]) loadLocalFile(e.dataTransfer.files[0]);
+  if (e.dataTransfer.files[0]) handleLocalFileSelection(e.dataTransfer.files[0]);
 });
 
 // --- DRAGGABLE ACTIVE STAMP ---
@@ -489,9 +557,6 @@ window.addEventListener('mouseup', () => { isDragging = false; });
 
   if (drive.isDriveLaunch) {
     emptyStateMsg.innerHTML = '<strong>Google Drive-Dokument wird geladen...</strong>';
-    await loadDriveDocument({ silent: true });
-  } else {
-    driveAuthBtn.hidden = false;
-    statusEl.textContent = 'PDF über Google Drive („Öffnen mit“) starten.';
   }
+  await initDriveSession({ silent: true });
 })();

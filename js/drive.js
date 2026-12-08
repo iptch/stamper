@@ -8,16 +8,20 @@ const REDIRECT_URI = `${window.location.origin}${window.location.pathname}`;
 const TOKEN_STORAGE_KEY = 'ipt_stamper_oauth_token';
 
 export class DriveClient {
-  constructor(clientId, onStatusChange) {
+  constructor(clientId, apiKey, onStatusChange) {
     this.clientId = clientId;
+    this.apiKey = apiKey;
     this.onStatus = onStatusChange || (() => {});
     this.accessToken = null;
     this.rawStateParam = null;
     this.fileId = null;
+    this.targetFolderId = null;
+    this.targetFolderName = null;
     this.fileName = null;
     this.properties = {};
     this.userEmail = '';
     this.userGroups = [];
+    this._pickerLoaded = false;
 
     this._parseUrlAndStorage();
   }
@@ -26,19 +30,19 @@ export class DriveClient {
     const queryParams = new URLSearchParams(window.location.search);
     const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
 
-    // 1. Extract state from either query (?state=...) or OAuth hash (#state=...)
     const stateParam = queryParams.get('state') || hashParams.get('state');
     if (stateParam) {
       this.rawStateParam = stateParam;
       try {
         const parsed = JSON.parse(stateParam);
         this.fileId = parsed.ids?.[0] ?? null;
+        this.targetFolderId = parsed.folderId ?? null;
       } catch {
         this.fileId = null;
+        this.targetFolderId = null;
       }
     }
 
-    // 2. Check if Google just redirected back with #access_token=...
     const hashToken = hashParams.get('access_token');
     const expiresIn = Number(hashParams.get('expires_in') || 3500);
     if (hashToken) {
@@ -51,7 +55,6 @@ export class DriveClient {
         })
       );
 
-      // Remove sensitive token fragment from the browser address bar
       const cleanUrl = this.rawStateParam
         ? `${REDIRECT_URI}?state=${encodeURIComponent(this.rawStateParam)}`
         : REDIRECT_URI;
@@ -59,7 +62,6 @@ export class DriveClient {
       return;
     }
 
-    // 3. Otherwise check sessionStorage for a still-valid token
     try {
       const cached = JSON.parse(sessionStorage.getItem(TOKEN_STORAGE_KEY) || 'null');
       if (cached && cached.token && cached.expiresAt > Date.now()) {
@@ -74,9 +76,11 @@ export class DriveClient {
     return Boolean(this.fileId);
   }
 
-  async init() {
-    // No external script initialization required for direct OAuth redirect
+  get isAuthenticated() {
+    return Boolean(this.accessToken);
   }
+
+  async init() {}
 
   requestToken({ silent = false } = {}) {
     if (this.accessToken) {
@@ -86,7 +90,6 @@ export class DriveClient {
     const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
     const oauthError = hashParams.get('error');
 
-    // If silent redirect already returned an error (first-time user needs consent), stop loop
     if (silent && oauthError) {
       return Promise.reject(new Error(oauthError));
     }
@@ -104,8 +107,81 @@ export class DriveClient {
     }
 
     window.location.replace(authUrl.toString());
-
     return new Promise(() => {});
+  }
+
+  _loadPickerApi() {
+    if (this._pickerLoaded && window.google?.picker) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve, reject) => {
+      const loadModule = () => {
+        window.gapi.load('picker', {
+          callback: () => {
+            this._pickerLoaded = true;
+            resolve();
+          },
+          onerror: () => reject(new Error('Google Picker API konnte nicht geladen werden.'))
+        });
+      };
+
+      if (window.gapi) {
+        loadModule();
+      } else {
+        window.addEventListener('load', loadModule, { once: true });
+      }
+    });
+  }
+
+  async openFolderPicker() {
+    if (!this.apiKey || this.apiKey.startsWith('YOUR_')) {
+      throw new Error('Bitte zuerst GOOGLE_API_KEY in js/app.js hinterlegen.');
+    }
+    await this._loadPickerApi();
+
+    return new Promise((resolve) => {
+      const myDriveView = new window.google.picker.DocsView(window.google.picker.ViewId.FOLDERS)
+        .setIncludeFolders(true)
+        .setSelectFolderEnabled(true)
+        .setMimeTypes('application/vnd.google-apps.folder');
+
+      const sharedDrivesView = new window.google.picker.DocsView(window.google.picker.ViewId.FOLDERS)
+        .setIncludeFolders(true)
+        .setSelectFolderEnabled(true)
+        .setEnableDrives(true)
+        .setMimeTypes('application/vnd.google-apps.folder');
+
+      const picker = new window.google.picker.PickerBuilder()
+        .setTitle('Zielordner in Google Drive auswählen')
+        .setOAuthToken(this.accessToken)
+        .setDeveloperKey(this.apiKey)
+        .enableFeature(window.google.picker.Feature.SUPPORT_DRIVES)
+        .addView(myDriveView)
+        .addView(sharedDrivesView)
+        .setCallback((data) => {
+          if (data.action === window.google.picker.Action.PICKED) {
+            const doc = data.docs?.[0];
+            if (doc) {
+              this.targetFolderId = doc.id;
+              this.targetFolderName = doc.name;
+              resolve({ id: doc.id, name: doc.name });
+              return;
+            }
+          }
+          if (data.action === window.google.picker.Action.CANCEL) {
+            resolve(null);
+          }
+        })
+        .build();
+
+      picker.setVisible(true);
+    });
+  }
+
+  async ensureUserLoaded() {
+    await this.fetchUserEmail();
+    await this.fetchUserGroups(this.userEmail);
+    return { userEmail: this.userEmail, userGroups: this.userGroups };
   }
 
   async fetchUserEmail() {
@@ -156,7 +232,7 @@ export class DriveClient {
 
   async fetchFileMetadata(fileId = this.fileId) {
     const res = await fetch(
-      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,name,mimeType,properties`,
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,name,mimeType,properties&supportsAllDrives=true`,
       { headers: { Authorization: `Bearer ${this.accessToken}` } }
     );
     if (res.status === 401) {
@@ -170,11 +246,10 @@ export class DriveClient {
   }
 
   async downloadPdfBytes(fileId = this.fileId) {
-    await this.fetchUserEmail();
-    await this.fetchUserGroups(this.userEmail);
+    await this.ensureUserLoaded();
     const meta = await this.fetchFileMetadata(fileId);
     const res = await fetch(
-      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`,
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`,
       { headers: { Authorization: `Bearer ${this.accessToken}` } }
     );
     if (!res.ok) throw new Error(`PDF konnte nicht von Drive geladen werden (${res.status})`);
@@ -188,9 +263,68 @@ export class DriveClient {
     };
   }
 
+  async createNewPdfInDrive(pdfBytes, fileName, newProperties = {}, folderId = this.targetFolderId) {
+    const metadata = {
+      name: fileName,
+      mimeType: 'application/pdf',
+      properties: newProperties
+    };
+    if (folderId) {
+      metadata.parents = [folderId];
+    }
+
+    const boundary = 'ipt_stamper_boundary_' + Date.now();
+    const encoder = new TextEncoder();
+
+    const part1 = encoder.encode(
+      `--${boundary}\r\n` +
+      `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+      `${JSON.stringify(metadata)}\r\n` +
+      `--${boundary}\r\n` +
+      `Content-Type: application/pdf\r\n\r\n`
+    );
+    const part2 = new Uint8Array(pdfBytes);
+    const closing = encoder.encode(`\r\n--${boundary}--`);
+
+    const multipartBody = new Uint8Array(part1.length + part2.length + closing.length);
+    multipartBody.set(part1, 0);
+    multipartBody.set(part2, part1.length);
+    multipartBody.set(closing, part1.length + part2.length);
+
+    const res = await fetch(
+      'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,name,properties',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${this.accessToken}`,
+          'Content-Type': `multipart/related; boundary=${boundary}`
+        },
+        body: multipartBody
+      }
+    );
+
+    if (res.status === 401) {
+      this._clearTokenAndReauth();
+    }
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`Drive-Upload fehlgeschlagen (${res.status}): ${errText}`);
+    }
+
+    const created = await res.json();
+    this.fileId = created.id;
+    this.fileName = created.name;
+    this.properties = created.properties || newProperties;
+
+    const newState = JSON.stringify({ ids: [this.fileId], action: 'open' });
+    window.history.replaceState(null, '', `${REDIRECT_URI}?state=${encodeURIComponent(newState)}`);
+
+    return created;
+  }
+
   async uploadNewRevisionWithMetadata(pdfBytes, newProperties = {}, fileId = this.fileId) {
     const mediaRes = await fetch(
-      `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fileId)}?uploadType=media`,
+      `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fileId)}?uploadType=media&supportsAllDrives=true`,
       {
         method: 'PATCH',
         headers: {
@@ -210,7 +344,7 @@ export class DriveClient {
 
     if (Object.keys(newProperties).length > 0) {
       const metaRes = await fetch(
-        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,properties`,
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,properties&supportsAllDrives=true`,
         {
           method: 'PATCH',
           headers: {
