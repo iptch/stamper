@@ -4,6 +4,10 @@ import {
   renderPdfPage,
   burnStampsToPdf
 } from './pdf-engine.js';
+import { DriveClient } from './drive.js';
+
+// === KONFIGURATION ===
+const GOOGLE_CLIENT_ID = 'YOUR_GOOGLE_CLOUD_CLIENT_ID.apps.googleusercontent.com';
 
 const FALLBACK_PRESETS = [
   {
@@ -50,8 +54,16 @@ const stampText = document.getElementById('stamp-text');
 const stampBox = document.getElementById('stamp-box');
 const placedLayer = document.getElementById('placed-stamps-layer');
 const applyStampBtn = document.getElementById('apply-stamp-btn');
+const saveDriveBtn = document.getElementById('save-drive-btn');
 const downloadBtn = document.getElementById('download-btn');
+const driveAuthBtn = document.getElementById('drive-auth-btn');
+const driveFileBadge = document.getElementById('drive-file-badge');
+const emptyStateMsg = document.getElementById('empty-state-msg');
 const statusEl = document.getElementById('status');
+
+const drive = new DriveClient(GOOGLE_CLIENT_ID, (msg) => {
+  statusEl.textContent = msg;
+});
 
 function getTodayIso() {
   return new Date().toISOString().split('T')[0];
@@ -96,7 +108,6 @@ async function initPresets() {
   });
 
   selectPreset(presets[0]?.id);
-  statusEl.textContent = 'PDF auswählen oder ablegen';
 }
 
 function selectPreset(presetId) {
@@ -177,6 +188,7 @@ function renderPlacedStampsForCurrentPage() {
 
     const removeBtn = document.createElement('button');
     removeBtn.className = 'remove-stamp-btn';
+    removeBtn.type = 'button';
     removeBtn.textContent = '×';
     removeBtn.title = 'Stempel entfernen';
     removeBtn.onclick = () => {
@@ -194,7 +206,7 @@ function updateStatusCount() {
   const count = placedStamps.length;
   statusEl.textContent = count > 0
     ? `${count} Stempel übernommen (+ aktueller aktiver Stempel)`
-    : 'Stempel platzieren & übernehmen oder direkt herunterladen.';
+    : 'Stempel platzieren & übernehmen oder direkt speichern.';
 }
 
 applyStampBtn.addEventListener('click', () => {
@@ -221,19 +233,13 @@ applyStampBtn.addEventListener('click', () => {
   updateStatusCount();
 });
 
-// --- FILE LOADING & PAGE NAVIGATION ---
-async function loadLocalFile(file) {
-  if (!file || file.type !== 'application/pdf') {
-    statusEl.textContent = 'Bitte eine gültige PDF-Datei auswählen.';
-    return;
-  }
-  originalFileName = file.name.replace(/\.pdf$/i, '') + '_gestempelt.pdf';
-  statusEl.textContent = 'PDF wird geladen...';
-
+// --- PDF INITIALIZATION (SHARED BY DRIVE & LOCAL UPLOAD) ---
+async function openPdfBuffer(arrayBuffer, fileName, isFromDrive = false) {
+  originalPdfBytes = arrayBuffer;
+  originalFileName = fileName;
   placedStamps = [];
   placedLayer.innerHTML = '';
 
-  originalPdfBytes = await file.arrayBuffer();
   pdfJsDoc = await loadPdfDocument(originalPdfBytes);
 
   const pageSelect = document.getElementById('page-select');
@@ -252,6 +258,16 @@ async function loadLocalFile(file) {
   applyStampBtn.disabled = false;
   downloadBtn.disabled = false;
 
+  if (isFromDrive) {
+    saveDriveBtn.hidden = false;
+    saveDriveBtn.disabled = false;
+    driveFileBadge.hidden = false;
+    driveFileBadge.textContent = `Drive: ${fileName}`;
+  } else {
+    saveDriveBtn.hidden = true;
+    driveFileBadge.hidden = true;
+  }
+
   await showPage(1);
   updateStatusCount();
 }
@@ -261,6 +277,89 @@ async function showPage(pageNum) {
   const canvas = document.getElementById('pdf-canvas');
   await renderPdfPage(pdfJsDoc, pageNum, canvas);
   renderPlacedStampsForCurrentPage();
+}
+
+function collectAllStamps() {
+  const allStamps = [...placedStamps];
+  if ((stampText.value || '').trim()) {
+    allStamps.push({
+      pageNum: currentPageNum,
+      text: stampText.value,
+      color: activeColor,
+      leftPx: stampBox.offsetLeft,
+      topPx: stampBox.offsetTop,
+      widthPx: stampBox.offsetWidth,
+      heightPx: stampBox.offsetHeight
+    });
+  }
+  return allStamps;
+}
+
+// --- GOOGLE DRIVE FLOW ---
+async function connectAndLoadDriveFile() {
+  try {
+    driveAuthBtn.disabled = true;
+    statusEl.textContent = 'Verbinde mit Google Drive...';
+    await drive.requestToken();
+    driveAuthBtn.hidden = true;
+
+    if (drive.isDriveLaunch) {
+      statusEl.textContent = 'PDF wird aus Google Drive geladen...';
+      const { arrayBuffer, fileName } = await drive.downloadPdfBytes();
+      await openPdfBuffer(arrayBuffer, fileName, true);
+    } else {
+      statusEl.textContent = 'Mit Google Drive verbunden. Öffne eine PDF-Datei direkt in Drive („Öffnen mit“).';
+    }
+  } catch (err) {
+    driveAuthBtn.disabled = false;
+    statusEl.textContent = err.message || 'Google Drive-Verbindung fehlgeschlagen.';
+  }
+}
+
+driveAuthBtn.addEventListener('click', connectAndLoadDriveFile);
+
+saveDriveBtn.addEventListener('click', async () => {
+  if (!drive.isDriveLaunch || !originalPdfBytes) return;
+
+  try {
+    saveDriveBtn.disabled = true;
+    statusEl.textContent = 'Stempel werden erstellt und als neue Revision gespeichert...';
+
+    const canvas = document.getElementById('pdf-canvas');
+    const allStamps = collectAllStamps();
+    const modifiedPdfBytes = await burnStampsToPdf(
+      originalPdfBytes,
+      allStamps,
+      canvas.width,
+      canvas.height
+    );
+
+    await drive.uploadNewRevision(modifiedPdfBytes);
+
+    // Update local state so user can continue stamping or see updated state
+    originalPdfBytes = modifiedPdfBytes.buffer;
+    placedStamps = [];
+    renderPlacedStampsForCurrentPage();
+    await showPage(currentPageNum);
+
+    statusEl.textContent = `${allStamps.length} Stempel als neue Revision in Google Drive gespeichert!`;
+  } catch (err) {
+    statusEl.textContent = err.message || 'Fehler beim Speichern in Google Drive.';
+  } finally {
+    saveDriveBtn.disabled = false;
+  }
+});
+
+// --- LOCAL FILE UPLOAD & DRAG-AND-DROP FALLBACK ---
+async function loadLocalFile(file) {
+  if (!file || file.type !== 'application/pdf') {
+    statusEl.textContent = 'Bitte eine gültige PDF-Datei auswählen.';
+    return;
+  }
+  const outName = file.name.replace(/\.pdf$/i, '') + '_gestempelt.pdf';
+  statusEl.textContent = 'Lokales PDF wird geladen...';
+  const buffer = await file.arrayBuffer();
+  await openPdfBuffer(buffer, outName, false);
 }
 
 document.getElementById('file-input').addEventListener('change', (e) => {
@@ -291,23 +390,11 @@ window.addEventListener('mousemove', (e) => {
 });
 window.addEventListener('mouseup', () => { isDragging = false; });
 
-// --- DOWNLOAD ---
+// --- LOCAL DOWNLOAD ---
 downloadBtn.addEventListener('click', async () => {
   statusEl.textContent = 'Stempel werden ins PDF geschrieben...';
   const canvas = document.getElementById('pdf-canvas');
-
-  const allStamps = [...placedStamps];
-  if ((stampText.value || '').trim()) {
-    allStamps.push({
-      pageNum: currentPageNum,
-      text: stampText.value,
-      color: activeColor,
-      leftPx: stampBox.offsetLeft,
-      topPx: stampBox.offsetTop,
-      widthPx: stampBox.offsetWidth,
-      heightPx: stampBox.offsetHeight
-    });
-  }
+  const allStamps = collectAllStamps();
 
   const modifiedPdfBytes = await burnStampsToPdf(
     originalPdfBytes,
@@ -321,11 +408,24 @@ downloadBtn.addEventListener('click', async () => {
 
   const a = document.createElement('a');
   a.href = url;
-  a.download = originalFileName;
+  a.download = originalFileName.endsWith('_gestempelt.pdf')
+    ? originalFileName
+    : originalFileName.replace(/\.pdf$/i, '') + '_gestempelt.pdf';
   a.click();
   URL.revokeObjectURL(url);
 
   statusEl.textContent = `${allStamps.length} Stempel ins PDF geschrieben!`;
 });
 
-initPresets();
+// --- BOOTSTRAP ---
+(async () => {
+  await initPresets();
+  await drive.init();
+
+  if (drive.isDriveLaunch) {
+    emptyStateMsg.innerHTML = '<strong>Google Drive-Dokument erkannt.</strong> Bitte oben auf <em>„Mit Google Drive verbinden“</em> klicken, um das PDF zu laden.';
+    statusEl.textContent = 'Bereit zur Google Drive-Anmeldung.';
+  } else {
+    statusEl.textContent = 'PDF über Google Drive („Öffnen mit“) starten oder lokal auswählen.';
+  }
+})();

@@ -112,3 +112,4 @@ Anschliessend im Browser `http://localhost:8080` öffnen.
 ## Geplante Erweiterungen (Roadmap)
 
 * **Google Drive Integration:** Direktes Öffnen von PDFs aus Google Drive (*Öffnen mit → PDF-Stempel*) über die Google Drive API (`drive.file` Scope) und Zurückspeichern als neue Dateiversion (`PATCH` auf die bestehende File-ID unter Beibehaltung des Versionsverlaufs).
+* **Google Authentifizierung:** Login per Google notwendig um die Seite überhaupt öffnen zu können.
