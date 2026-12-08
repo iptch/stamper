@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PDF Stamper PoC</title>
+  <!-- Self-hosted pdf-lib -->
+  <script src="./lib/pdf-lib.min.js"></script>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0; background: #f3f4f6; display: flex; flex-direction: column; height: 100vh; }
+    header { background: #1f2937; color: #fff; padding: 12px 20px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+    header input, header select, header button { padding: 6px 10px; border-radius: 4px; border: 1px solid #4b5563; font-size: 14px; }
+    header input[type="file"] { background: #374151; color: #f9fafb; border: 1px dashed #6b7280; cursor: pointer; }
+    header button.primary { background: #2563eb; color: white; border: none; cursor: pointer; font-weight: 600; }
+    header button.primary:disabled { background: #6b7280; cursor: not-allowed; }
+    #workspace { flex: 1; overflow: auto; display: flex; justify-content: center; align-items: flex-start; padding: 24px; position: relative; }
+    #empty-state { margin-top: 80px; padding: 40px 60px; border: 2px dashed #9ca3af; border-radius: 8px; color: #4b5563; text-align: center; background: #fff; }
+    #page-container { position: relative; box-shadow: 0 4px 12px rgba(0,0,0,0.15); background: white; display: none; }
+    #stamp-box {
+      position: absolute; top: 40px; left: 40px;
+      border: 2.5px solid #dc2626; color: #dc2626;
+      padding: 6px 12px; font-family: Helvetica, Arial, sans-serif;
+      font-weight: bold; text-align: center; cursor: move;
+      user-select: none; background: rgba(255, 255, 255, 0.75);
+      line-height: 1.3;
+    }
+    #status { margin-left: auto; font-size: 13px; color: #d1d5db; }
+  </style>
+</head>
+<body>
+
+<header>
+  <input type="file" id="file-input" accept="application/pdf" />
+  <label>Fixed Text: <input type="text" id="fixed-text" value="APPROVED" /></label>
+  <label>Date: <input type="date" id="stamp-date" /></label>
+  <label>Page: <select id="page-select" disabled></select></label>
+  <button id="download-btn" class="primary" disabled>Download Stamped PDF</button>
+  <span id="status">Select or drop a PDF</span>
+</header>
+
+<div id="workspace">
+  <div id="empty-state">
+    <p><strong>Drop a PDF file anywhere here</strong> or use the file picker above.</p>
+  </div>
+  <div id="page-container">
+    <canvas id="pdf-canvas"></canvas>
+    <div id="stamp-box">
+      <div id="preview-fixed">APPROVED</div>
+      <div id="preview-date" style="font-size: 12px;"></div>
+    </div>
+  </div>
+</div>
+
+<script type="module">
+  // Self-hosted PDF.js ES Module + Worker
+  import { getDocument, GlobalWorkerOptions } from './lib/pdf.min.mjs';
+  GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
+
+  const RENDER_SCALE = 1.5;
+
+  let originalPdfBytes = null;
+  let originalFileName = 'document.pdf';
+  let pdfJsDoc = null;
+  let currentPageNum = 1;
+
+  // Initialize today's date in YYYY-MM-DD
+  const dateInput = document.getElementById('stamp-date');
+  dateInput.value = new Date().toISOString().split('T')[0];
+
+  const fixedInput = document.getElementById('fixed-text');
+  const previewFixed = document.getElementById('preview-fixed');
+  const previewDate = document.getElementById('preview-date');
+  const stampBox = document.getElementById('stamp-box');
+  const statusEl = document.getElementById('status');
+
+  function updateStampPreview() {
+    previewFixed.textContent = fixedInput.value || ' ';
+    previewDate.textContent = dateInput.value;
+  }
+  fixedInput.addEventListener('input', updateStampPreview);
+  dateInput.addEventListener('input', updateStampPreview);
+  updateStampPreview();
+
+  // Load PDF from local File object
+  async function loadLocalFile(file) {
+    if (!file || file.type !== 'application/pdf') {
+      statusEl.textContent = 'Please select a valid PDF file.';
+      return;
+    }
+    originalFileName = file.name.replace(/\.pdf$/i, '') + '_stamped.pdf';
+    statusEl.textContent = 'Loading PDF...';
+
+    originalPdfBytes = await file.arrayBuffer();
+    pdfJsDoc = await getDocument({ data: originalPdfBytes.slice(0) }).promise;
+
+    const pageSelect = document.getElementById('page-select');
+    pageSelect.innerHTML = '';
+    for (let i = 1; i <= pdfJsDoc.numPages; i++) {
+      const opt = document.createElement('option');
+      opt.value = i;
+      opt.textContent = `Page ${i} of ${pdfJsDoc.numPages}`;
+      pageSelect.appendChild(opt);
+    }
+    pageSelect.disabled = false;
+    pageSelect.onchange = (e) => renderPage(Number(e.target.value));
+
+    document.getElementById('empty-state').style.display = 'none';
+    document.getElementById('page-container').style.display = 'block';
+    document.getElementById('download-btn').disabled = false;
+
+    await renderPage(1);
+    statusEl.textContent = 'Drag stamp to position, then click Download.';
+  }
+
+  document.getElementById('file-input').addEventListener('change', (e) => {
+    if (e.target.files[0]) loadLocalFile(e.target.files[0]);
+  });
+
+  // Support drag-and-drop onto the workspace
+  const workspace = document.getElementById('workspace');
+  workspace.addEventListener('dragover', (e) => e.preventDefault());
+  workspace.addEventListener('drop', (e) => {
+    e.preventDefault();
+    if (e.dataTransfer.files[0]) loadLocalFile(e.dataTransfer.files[0]);
+  });
+
+  // Render PDF page onto Canvas
+  async function renderPage(pageNum) {
+    currentPageNum = pageNum;
+    const page = await pdfJsDoc.getPage(pageNum);
+    const viewport = page.getViewport({ scale: RENDER_SCALE });
+    const canvas = document.getElementById('pdf-canvas');
+    const ctx = canvas.getContext('2d');
+    canvas.width = viewport.width;
+    canvas.height = viewport.height;
+    await page.render({ canvasContext: ctx, viewport }).promise;
+  }
+
+  // Draggable Stamp Logic (clamped inside page boundaries)
+  let isDragging = false, offsetX = 0, offsetY = 0;
+  stampBox.addEventListener('mousedown', (e) => {
+    isDragging = true;
+    offsetX = e.clientX - stampBox.offsetLeft;
+    offsetY = e.clientY - stampBox.offsetTop;
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!isDragging) return;
+    const container = document.getElementById('page-container');
+    const maxX = container.offsetWidth - stampBox.offsetWidth;
+    const maxY = container.offsetHeight - stampBox.offsetHeight;
+    const newX = Math.max(0, Math.min(e.clientX - offsetX, maxX));
+    const newY = Math.max(0, Math.min(e.clientY - offsetY, maxY));
+    stampBox.style.left = `${newX}px`;
+    stampBox.style.top = `${newY}px`;
+  });
+  window.addEventListener('mouseup', () => { isDragging = false; });
+
+  // Burn Vector Stamp & Trigger Browser Download
+  document.getElementById('download-btn').addEventListener('click', async () => {
+    statusEl.textContent = 'Generating stamped PDF...';
+    const { PDFDocument, StandardFonts, rgb } = window.PDFLib;
+    const pdfDoc = await PDFDocument.load(originalPdfBytes);
+    const page = pdfDoc.getPages()[currentPageNum - 1];
+    const { width: pdfW, height: pdfH } = page.getSize();
+
+    const canvas = document.getElementById('pdf-canvas');
+    const scaleX = pdfW / canvas.width;
+    const scaleY = pdfH / canvas.height;
+
+    const boxLeftPx = stampBox.offsetLeft;
+    const boxTopPx = stampBox.offsetTop;
+    const boxW = stampBox.offsetWidth * scaleX;
+    const boxH = stampBox.offsetHeight * scaleY;
+
+    const pdfX = boxLeftPx * scaleX;
+    const pdfY = pdfH - (boxTopPx * scaleY) - boxH;
+
+    const red = rgb(0.86, 0.15, 0.15);
+    const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+
+    page.drawRectangle({
+      x: pdfX, y: pdfY, width: boxW, height: boxH,
+      borderColor: red, borderWidth: 1.8
+    });
+
+    const mainText = fixedInput.value || '';
+    const dateText = dateInput.value || '';
+    const mainSize = 11;
+    const dateSize = 9;
+
+    const mainWidth = fontBold.widthOfTextAtSize(mainText, mainSize);
+    const dateWidth = fontBold.widthOfTextAtSize(dateText, dateSize);
+
+    page.drawText(mainText, {
+      x: pdfX + (boxW - mainWidth) / 2,
+      y: pdfY + boxH - 15,
+      size: mainSize, font: fontBold, color: red
+    });
+
+    page.drawText(dateText, {
+      x: pdfX + (boxW - dateWidth) / 2,
+      y: pdfY + 7,
+      size: dateSize, font: fontBold, color: red
+    });
+
+    const modifiedPdfBytes = await pdfDoc.save();
+    const blob = new Blob([modifiedPdfBytes], { type: 'application/pdf' });
+    const url = URL.createObjectURL(blob);
+
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = originalFileName;
+    a.click();
+    URL.revokeObjectURL(url);
+
+    statusEl.textContent = 'Stamped PDF downloaded!';
+  });
+</script>
+</body>
+</html>
