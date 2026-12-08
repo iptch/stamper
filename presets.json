@@ -10,6 +10,11 @@
     "id": "assignment",
     "name": "Konto zuweisen",
     "color": "#1d4ed8",
+    "allowedUsers": [
+      "buchhaltung@ipt.ch",
+      "anita.richli@ipt.ch",
+      "michael.wachter@ipt.ch"
+    ],
     "fields": [
       {
         "key": "konto",
@@ -24,6 +29,11 @@
     "id": "approve",
     "name": "Rechnung freigeben",
     "color": "#dc2626",
+    "allowedUsers": [
+      "freigabe@ipt.ch",
+      "anita.richli@ipt.ch",
+      "michael.wachter@ipt.ch"
+    ],
     "fields": [],
     "template": "**Rechnung formell geprüft**\n**und freigegeben**\n{{datum}} {{visum}}"
   }

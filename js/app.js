@@ -21,6 +21,7 @@ const FALLBACK_PRESETS = [
     id: 'assignment',
     name: 'Konto zuweisen',
     color: '#1d4ed8',
+    allowedUsers: [],
     fields: [
       { key: 'konto', label: 'Kontonummer', type: 'text', placeholder: 'z.B. 4200' }
     ],
@@ -30,6 +31,7 @@ const FALLBACK_PRESETS = [
     id: 'approve',
     name: 'Rechnung freigeben',
     color: '#dc2626',
+    allowedUsers: [],
     fields: [],
     template: '**Rechnung formell geprüft**\n**und freigegeben**\n{{datum}} {{visum}}'
   }
@@ -89,13 +91,25 @@ function renderFormattedHtml(text) {
   }).join('\n');
 }
 
+// Returns 'review' | 'assignment' | 'approve' | null (when all 3 steps are done)
 function getRequiredPresetIdFromMetadata(properties = {}) {
   const isReviewed = properties.reviewed === 'true';
   const isAssigned = properties.assigned === 'true';
+  const isApproved = properties.approved === 'true';
 
   if (!isReviewed) return 'review';
   if (!isAssigned) return 'assignment';
-  return 'approve';
+  if (!isApproved) return 'approve';
+  return null;
+}
+
+function isUserAllowedForPreset(preset, email) {
+  if (!preset) return false;
+  const allowed = preset.allowedUsers;
+  if (!Array.isArray(allowed) || allowed.length === 0) return true;
+  if (!email) return false;
+  const normalized = email.trim().toLowerCase();
+  return allowed.some(u => u.trim().toLowerCase() === normalized);
 }
 
 function formatWorkflowBadge(fileName, properties = {}) {
@@ -127,12 +141,22 @@ async function initPresets() {
   selectPreset(presets[0]?.id);
 }
 
-function renderPresetOptions(allowedPresetId = null) {
+function renderPresetOptions(allowedPresetId = null, isCompleted = false) {
+  presetSelect.innerHTML = '';
+
+  if (isCompleted) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = 'Alle Stempel abgeschlossen';
+    presetSelect.appendChild(opt);
+    presetSelect.disabled = true;
+    return;
+  }
+
   const visiblePresets = allowedPresetId
     ? presets.filter(p => p.id === allowedPresetId)
     : presets;
 
-  presetSelect.innerHTML = '';
   visiblePresets.forEach(p => {
     const opt = document.createElement('option');
     opt.value = p.id;
@@ -143,7 +167,21 @@ function renderPresetOptions(allowedPresetId = null) {
   presetSelect.disabled = visiblePresets.length <= 1;
 }
 
+function clearActiveStampUI() {
+  activePreset = null;
+  dynamicFieldsEl.innerHTML = '';
+  dynamicFieldsEl.hidden = true;
+  stampText.value = '';
+  stampBox.hidden = true;
+  applySaveBtn.disabled = true;
+}
+
 function selectPreset(presetId) {
+  if (!presetId) {
+    clearActiveStampUI();
+    return;
+  }
+
   activePreset = presets.find(p => p.id === presetId) || presets[0];
   if (!activePreset) return;
 
@@ -204,6 +242,35 @@ function syncPreview() {
 
 presetSelect.addEventListener('change', (e) => selectPreset(e.target.value));
 
+// Applies workflow state & user permissions to the UI
+function applyDriveWorkflowState(properties = {}) {
+  const requiredId = getRequiredPresetIdFromMetadata(properties);
+
+  // 1. All three stamps (review, assignment, approve) already present -> Done
+  if (!requiredId) {
+    renderPresetOptions(null, true);
+    clearActiveStampUI();
+    statusEl.textContent = 'Workflow abgeschlossen: Alle Stempel wurden bereits angebracht.';
+    return;
+  }
+
+  // 2. Load the required preset for the current step
+  renderPresetOptions(requiredId, false);
+  selectPreset(requiredId);
+
+  // 3. Check whether the logged-in user is authorized for this step
+  if (isUserAllowedForPreset(activePreset, currentUserEmail)) {
+    stampBox.hidden = false;
+    applySaveBtn.disabled = false;
+    statusEl.textContent = `Nächster Schritt: „${activePreset.name}“ platzieren & speichern.`;
+  } else {
+    stampBox.hidden = true;
+    applySaveBtn.disabled = true;
+    dynamicFieldsEl.querySelectorAll('input').forEach(el => { el.disabled = true; });
+    statusEl.textContent = `Keine Berechtigung für „${activePreset.name}“ (angemeldet als ${currentUserEmail}).`;
+  }
+}
+
 // --- PDF RENDERING ---
 async function openPdfBuffer(arrayBuffer, fileName, fromDrive = false, properties = {}) {
   originalPdfBytes = arrayBuffer;
@@ -228,18 +295,13 @@ async function openPdfBuffer(arrayBuffer, fileName, fromDrive = false, propertie
     driveAuthBtn.hidden = true;
     fileInput.hidden = true;
     driveFileBadge.hidden = false;
-
-    const requiredId = getRequiredPresetIdFromMetadata(properties);
-    renderPresetOptions(requiredId);
-    selectPreset(requiredId);
-
     driveFileBadge.textContent = formatWorkflowBadge(fileName, properties);
 
-    applySaveBtn.disabled = false;
-    statusEl.textContent = `Nächster Schritt: „${activePreset.name}“ platzieren & speichern.`;
+    applyDriveWorkflowState(properties);
   } else {
     driveFileBadge.hidden = true;
-    renderPresetOptions(null);
+    stampBox.hidden = false;
+    renderPresetOptions(null, false);
     selectPreset(presets[0]?.id);
     applySaveBtn.disabled = true;
     statusEl.textContent = 'Lokale Vorschau (Speichern nur für Google Drive-Dateien aktiv).';
@@ -284,6 +346,10 @@ driveAuthBtn.addEventListener('click', () => loadDriveDocument({ silent: false }
 // --- APPLY STAMP & SAVE REVISION + METADATA TO GOOGLE DRIVE ---
 applySaveBtn.addEventListener('click', async () => {
   if (!isDriveDocument || !drive.isDriveLaunch || !originalPdfBytes || !activePreset) return;
+  if (!isUserAllowedForPreset(activePreset, currentUserEmail)) {
+    statusEl.textContent = `Keine Berechtigung für „${activePreset.name}“.`;
+    return;
+  }
   if (!(stampText.value || '').trim()) {
     statusEl.textContent = 'Bitte zuerst Stempeltext eingeben.';
     return;
@@ -334,16 +400,11 @@ applySaveBtn.addEventListener('click', async () => {
     );
     stampBox.style.top = `${Math.max(0, nextTop)}px`;
 
-    const nextRequiredId = getRequiredPresetIdFromMetadata(updatedProperties);
-    renderPresetOptions(nextRequiredId);
-    selectPreset(nextRequiredId);
-
     driveFileBadge.textContent = formatWorkflowBadge(drive.fileName, updatedProperties);
-    statusEl.textContent = `Gespeichert (${metaTag} von ${currentUserEmail})! Nächster Schritt: „${activePreset.name}“.`;
+    applyDriveWorkflowState(updatedProperties);
   } catch (err) {
-    statusEl.textContent = err.message || 'Fehler beim Speichern in Google Drive.';
-  } finally {
     applySaveBtn.disabled = false;
+    statusEl.textContent = err.message || 'Fehler beim Speichern in Google Drive.';
   }
 });
 
