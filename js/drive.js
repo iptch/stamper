@@ -26,10 +26,6 @@ export class DriveClient {
     return Boolean(this.fileId);
   }
 
-  get isAuthenticated() {
-    return Boolean(this.accessToken);
-  }
-
   init() {
     return new Promise((resolve) => {
       const setup = () => {
@@ -38,12 +34,14 @@ export class DriveClient {
           scope: SCOPES,
           callback: (resp) => {
             if (resp.error) {
-              this.onStatus(`Google-Anmeldung fehlgeschlagen: ${resp.error}`);
               if (this._pendingReject) this._pendingReject(new Error(resp.error));
               return;
             }
             this.accessToken = resp.access_token;
             if (this._pendingResolve) this._pendingResolve(this.accessToken);
+          },
+          error_callback: (err) => {
+            if (this._pendingReject) this._pendingReject(new Error(err?.type || 'popup_closed'));
           }
         });
         resolve();
@@ -57,11 +55,11 @@ export class DriveClient {
     });
   }
 
-  requestToken() {
+  requestToken({ silent = false } = {}) {
     return new Promise((resolve, reject) => {
       this._pendingResolve = resolve;
       this._pendingReject = reject;
-      this.tokenClient.requestAccessToken({ prompt: this.accessToken ? '' : 'consent' });
+      this.tokenClient.requestAccessToken({ prompt: silent ? '' : 'consent' });
     });
   }
 
