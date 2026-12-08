@@ -4,38 +4,68 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PDF Stamper PoC</title>
-  <!-- Self-hosted pdf-lib -->
   <script src="./lib/pdf-lib.min.js"></script>
   <style>
+    * { box-sizing: border-box; }
     body { font-family: system-ui, sans-serif; margin: 0; background: #f3f4f6; display: flex; flex-direction: column; height: 100vh; }
-    header { background: #1f2937; color: #fff; padding: 12px 20px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
-    header input, header select, header button { padding: 6px 10px; border-radius: 4px; border: 1px solid #4b5563; font-size: 14px; }
-    header input[type="file"] { background: #374151; color: #f9fafb; border: 1px dashed #6b7280; cursor: pointer; }
-    header button.primary { background: #2563eb; color: white; border: none; cursor: pointer; font-weight: 600; }
-    header button.primary:disabled { background: #6b7280; cursor: not-allowed; }
+    header {
+      background: #1f2937; color: #f9fafb; padding: 10px 16px;
+      display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
+      border-bottom: 1px solid #374151;
+    }
+    .control-group { display: flex; align-items: center; gap: 8px; background: #374151; padding: 6px 10px; border-radius: 5px; font-size: 13px; }
+    header input, header select, header textarea, header button {
+      padding: 5px 8px; border-radius: 4px; border: 1px solid #4b5563;
+      font-size: 13px; background: #1f2937; color: #fff; font-family: inherit;
+    }
+    header textarea { resize: horizontal; min-width: 220px; height: 42px; line-height: 1.3; }
+    header button.primary { background: #2563eb; border: none; cursor: pointer; font-weight: 600; padding: 7px 12px; }
+    header button.primary:hover:not(:disabled) { background: #1d4ed8; }
+    header button.primary:disabled { opacity: 0.5; cursor: not-allowed; }
+
     #workspace { flex: 1; overflow: auto; display: flex; justify-content: center; align-items: flex-start; padding: 24px; position: relative; }
     #empty-state { margin-top: 80px; padding: 40px 60px; border: 2px dashed #9ca3af; border-radius: 8px; color: #4b5563; text-align: center; background: #fff; }
     #page-container { position: relative; box-shadow: 0 4px 12px rgba(0,0,0,0.15); background: white; display: none; }
+
     #stamp-box {
       position: absolute; top: 40px; left: 40px;
       border: 2.5px solid #dc2626; color: #dc2626;
-      padding: 6px 12px; font-family: Helvetica, Arial, sans-serif;
-      font-weight: bold; text-align: center; cursor: move;
-      user-select: none; background: rgba(255, 255, 255, 0.75);
-      line-height: 1.3;
+      padding: 6px 14px; font-family: Helvetica, Arial, sans-serif;
+      font-weight: normal; font-size: 14px; text-align: center;
+      cursor: move; user-select: none;
+      background: rgba(255, 255, 255, 0.78);
+      line-height: 1.3; white-space: pre; border-radius: 2px;
     }
-    #status { margin-left: auto; font-size: 13px; color: #d1d5db; }
+
+    #status { margin-left: auto; font-size: 12px; color: #d1d5db; }
   </style>
 </head>
 <body>
 
 <header>
-  <input type="file" id="file-input" accept="application/pdf" />
-  <label>Fixed Text: <input type="text" id="fixed-text" value="APPROVED" /></label>
-  <label>Date: <input type="date" id="stamp-date" /></label>
-  <label>Page: <select id="page-select" disabled></select></label>
-  <button id="download-btn" class="primary" disabled>Download Stamped PDF</button>
-  <span id="status">Select or drop a PDF</span>
+  <div class="control-group">
+    <input type="file" id="file-input" accept="application/pdf" />
+  </div>
+
+  <div class="control-group">
+    <label for="preset-select">Preset:</label>
+    <select id="preset-select"></select>
+    <label for="date-helper" title="Quickly set {{DATE}} value">Date:</label>
+    <input type="date" id="date-helper" />
+  </div>
+
+  <div class="control-group">
+    <label for="stamp-text" title="Use **text** for bold">Stamp Text:</label>
+    <textarea id="stamp-text" rows="2" placeholder="Use **text** for bold..."></textarea>
+  </div>
+
+  <div class="control-group">
+    <label for="page-select">Page:</label>
+    <select id="page-select" disabled></select>
+    <button id="download-btn" class="primary" disabled>Download Stamped PDF</button>
+  </div>
+
+  <span id="status">Loading presets...</span>
 </header>
 
 <div id="workspace">
@@ -44,44 +74,110 @@
   </div>
   <div id="page-container">
     <canvas id="pdf-canvas"></canvas>
-    <div id="stamp-box">
-      <div id="preview-fixed">APPROVED</div>
-      <div id="preview-date" style="font-size: 12px;"></div>
-    </div>
+    <div id="stamp-box"></div>
   </div>
 </div>
 
 <script type="module">
-  // Self-hosted PDF.js ES Module + Worker
   import { getDocument, GlobalWorkerOptions } from './lib/pdf.min.mjs';
   GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
   const RENDER_SCALE = 1.5;
 
+  let presets = [];
+  let activeColor = '#dc2626';
   let originalPdfBytes = null;
   let originalFileName = 'document.pdf';
   let pdfJsDoc = null;
   let currentPageNum = 1;
 
-  // Initialize today's date in YYYY-MM-DD
-  const dateInput = document.getElementById('stamp-date');
-  dateInput.value = new Date().toISOString().split('T')[0];
-
-  const fixedInput = document.getElementById('fixed-text');
-  const previewFixed = document.getElementById('preview-fixed');
-  const previewDate = document.getElementById('preview-date');
+  const presetSelect = document.getElementById('preset-select');
+  const dateHelper = document.getElementById('date-helper');
+  const stampText = document.getElementById('stamp-text');
   const stampBox = document.getElementById('stamp-box');
   const statusEl = document.getElementById('status');
 
-  function updateStampPreview() {
-    previewFixed.textContent = fixedInput.value || ' ';
-    previewDate.textContent = dateInput.value;
-  }
-  fixedInput.addEventListener('input', updateStampPreview);
-  dateInput.addEventListener('input', updateStampPreview);
-  updateStampPreview();
+  // Default date helper to today (YYYY-MM-DD for the native date input)
+  dateHelper.value = new Date().toISOString().split('T')[0];
 
-  // Load PDF from local File object
+  function formatDateSwiss(isoDate) {
+    if (!isoDate || !isoDate.includes('-')) return isoDate;
+    const [year, month, day] = isoDate.split('-');
+    return `${day}.${month}.${year}`;
+  }
+
+  // Splits a line like "**RECEIVED** 08.12.2026" into regular and bold segments
+  function parseFormattedLine(line) {
+    const parts = line.split(/(\*\*.*?\*\*)/g).filter(Boolean);
+    return parts.map(part => {
+      if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+        return { text: part.slice(2, -2), bold: true };
+      }
+      return { text: part, bold: false };
+    });
+  }
+
+  // Load presets.json from repository
+  async function initPresets() {
+    try {
+      const res = await fetch('./presets.json', { cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      presets = await res.json();
+    } catch {
+      presets = [{ id: 'default', name: 'Approved', template: '**APPROVED**\n{{DATE}}', color: '#dc2626' }];
+      statusEl.textContent = 'Using fallback preset (presets.json not found).';
+    }
+
+    presetSelect.innerHTML = '';
+    presets.forEach(p => {
+      const opt = document.createElement('option');
+      opt.value = p.id;
+      opt.textContent = p.name;
+      presetSelect.appendChild(opt);
+    });
+
+    applySelectedPreset();
+    if (statusEl.textContent === 'Loading presets...') {
+      statusEl.textContent = 'Select or drop a PDF';
+    }
+  }
+
+  function applySelectedPreset() {
+    const preset = presets.find(p => p.id === presetSelect.value) || presets[0];
+    if (!preset) return;
+
+    activeColor = preset.color || '#dc2626';
+    const rawDate = dateHelper.value || new Date().toISOString().split('T')[0];
+    const formattedDate = formatDateSwiss(rawDate);
+
+    stampText.value = preset.template.replaceAll('{{DATE}}', formattedDate);
+    syncPreview();
+  }
+
+  function syncPreview() {
+    const lines = (stampText.value || ' ').split('\n');
+    stampBox.innerHTML = lines.map(line => {
+      const segments = parseFormattedLine(line);
+      return segments.map(seg => {
+        const escaped = seg.text
+          .replaceAll('&', '&amp;')
+          .replaceAll('<', '&lt;')
+          .replaceAll('>', '&gt;');
+        return seg.bold ? `<strong>${escaped}</strong>` : escaped;
+      }).join('');
+    }).join('\n');
+
+    stampBox.style.borderColor = activeColor;
+    stampBox.style.color = activeColor;
+  }
+
+  presetSelect.addEventListener('change', applySelectedPreset);
+  dateHelper.addEventListener('change', applySelectedPreset);
+  stampText.addEventListener('input', syncPreview);
+
+  initPresets();
+
+  // --- PDF LOADING & RENDERING ---
   async function loadLocalFile(file) {
     if (!file || file.type !== 'application/pdf') {
       statusEl.textContent = 'Please select a valid PDF file.';
@@ -109,14 +205,13 @@
     document.getElementById('download-btn').disabled = false;
 
     await renderPage(1);
-    statusEl.textContent = 'Drag stamp to position, then click Download.';
+    statusEl.textContent = 'Edit text if needed, drag stamp, then Download.';
   }
 
   document.getElementById('file-input').addEventListener('change', (e) => {
     if (e.target.files[0]) loadLocalFile(e.target.files[0]);
   });
 
-  // Support drag-and-drop onto the workspace
   const workspace = document.getElementById('workspace');
   workspace.addEventListener('dragover', (e) => e.preventDefault());
   workspace.addEventListener('drop', (e) => {
@@ -124,7 +219,6 @@
     if (e.dataTransfer.files[0]) loadLocalFile(e.dataTransfer.files[0]);
   });
 
-  // Render PDF page onto Canvas
   async function renderPage(pageNum) {
     currentPageNum = pageNum;
     const page = await pdfJsDoc.getPage(pageNum);
@@ -136,7 +230,7 @@
     await page.render({ canvasContext: ctx, viewport }).promise;
   }
 
-  // Draggable Stamp Logic (clamped inside page boundaries)
+  // --- DRAGGABLE STAMP ---
   let isDragging = false, offsetX = 0, offsetY = 0;
   stampBox.addEventListener('mousedown', (e) => {
     isDragging = true;
@@ -148,14 +242,20 @@
     const container = document.getElementById('page-container');
     const maxX = container.offsetWidth - stampBox.offsetWidth;
     const maxY = container.offsetHeight - stampBox.offsetHeight;
-    const newX = Math.max(0, Math.min(e.clientX - offsetX, maxX));
-    const newY = Math.max(0, Math.min(e.clientY - offsetY, maxY));
-    stampBox.style.left = `${newX}px`;
-    stampBox.style.top = `${newY}px`;
+    stampBox.style.left = `${Math.max(0, Math.min(e.clientX - offsetX, maxX))}px`;
+    stampBox.style.top = `${Math.max(0, Math.min(e.clientY - offsetY, maxY))}px`;
   });
   window.addEventListener('mouseup', () => { isDragging = false; });
 
-  // Burn Vector Stamp & Trigger Browser Download
+  function hexToPdfRgb(hex, rgbFn) {
+    const clean = hex.replace('#', '');
+    const r = parseInt(clean.substring(0, 2), 16) / 255;
+    const g = parseInt(clean.substring(2, 4), 16) / 255;
+    const b = parseInt(clean.substring(4, 6), 16) / 255;
+    return rgbFn(r, g, b);
+  }
+
+  // --- BURN VECTOR STAMP & DOWNLOAD ---
   document.getElementById('download-btn').addEventListener('click', async () => {
     statusEl.textContent = 'Generating stamped PDF...';
     const { PDFDocument, StandardFonts, rgb } = window.PDFLib;
@@ -167,41 +267,56 @@
     const scaleX = pdfW / canvas.width;
     const scaleY = pdfH / canvas.height;
 
-    const boxLeftPx = stampBox.offsetLeft;
-    const boxTopPx = stampBox.offsetTop;
     const boxW = stampBox.offsetWidth * scaleX;
     const boxH = stampBox.offsetHeight * scaleY;
+    const pdfX = stampBox.offsetLeft * scaleX;
+    const pdfY = pdfH - (stampBox.offsetTop * scaleY) - boxH;
 
-    const pdfX = boxLeftPx * scaleX;
-    const pdfY = pdfH - (boxTopPx * scaleY) - boxH;
-
-    const red = rgb(0.86, 0.15, 0.15);
+    const color = hexToPdfRgb(activeColor, rgb);
+    const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
     const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
 
+    // Draw border rectangle
     page.drawRectangle({
-      x: pdfX, y: pdfY, width: boxW, height: boxH,
-      borderColor: red, borderWidth: 1.8
+      x: pdfX,
+      y: pdfY,
+      width: boxW,
+      height: boxH,
+      borderColor: color,
+      borderWidth: 1.8
     });
 
-    const mainText = fixedInput.value || '';
-    const dateText = dateInput.value || '';
-    const mainSize = 11;
-    const dateSize = 9;
+    // Draw each line with mixed regular/bold segments centered inside the stamp box
+    const lines = (stampText.value || '').split('\n');
+    const fontSize = 10.5;
+    const lineHeight = 13;
+    const totalTextBlockHeight = lines.length * lineHeight;
+    let currentY = pdfY + (boxH + totalTextBlockHeight) / 2 - lineHeight + 3;
 
-    const mainWidth = fontBold.widthOfTextAtSize(mainText, mainSize);
-    const dateWidth = fontBold.widthOfTextAtSize(dateText, dateSize);
+    for (const line of lines) {
+      const segments = parseFormattedLine(line);
 
-    page.drawText(mainText, {
-      x: pdfX + (boxW - mainWidth) / 2,
-      y: pdfY + boxH - 15,
-      size: mainSize, font: fontBold, color: red
-    });
+      let totalLineWidth = 0;
+      for (const seg of segments) {
+        const font = seg.bold ? fontBold : fontRegular;
+        totalLineWidth += font.widthOfTextAtSize(seg.text, fontSize);
+      }
 
-    page.drawText(dateText, {
-      x: pdfX + (boxW - dateWidth) / 2,
-      y: pdfY + 7,
-      size: dateSize, font: fontBold, color: red
-    });
+      let cursorX = pdfX + (boxW - totalLineWidth) / 2;
+      for (const seg of segments) {
+        const font = seg.bold ? fontBold : fontRegular;
+        page.drawText(seg.text, {
+          x: cursorX,
+          y: currentY,
+          size: fontSize,
+          font,
+          color
+        });
+        cursorX += font.widthOfTextAtSize(seg.text, fontSize);
+      }
+
+      currentY -= lineHeight;
+    }
 
     const modifiedPdfBytes = await pdfDoc.save();
     const blob = new Blob([modifiedPdfBytes], { type: 'application/pdf' });

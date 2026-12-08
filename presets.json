@@ -1,0 +1,20 @@
+[
+  {
+    "id": "account",
+    "name": "Kontonummer",
+    "template": "**Kontonummer**\nBitte Kontonummer angeben",
+    "color": "#dc2626"
+  },
+  {
+    "id": "reviewed",
+    "name": "Leistung erhalten, Rechnung geprüft zur Zahlung gegeben",
+    "template": "**Leistung erhalten**\n**Rechnung geprüft**\n**zur Zahlung gegeben**\n{{DATE}} Visum ",
+    "color": "#1d4ed8"
+  },
+  {
+    "id": "formally_reviewed",
+    "name": "Rechnung formell geprüft und freigegeben",
+    "template": "**Rechnung formell geprüft**\n**und freigegeben**\n{{DATE}} Visum",
+    "color": "#15803d"
+  }
+]
