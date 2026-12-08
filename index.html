@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="de">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -10,7 +10,7 @@
     body { font-family: system-ui, sans-serif; margin: 0; background: #f3f4f6; display: flex; flex-direction: column; height: 100vh; }
     header {
       background: #1f2937; color: #f9fafb; padding: 10px 16px;
-      display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
+      display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
       border-bottom: 1px solid #374151;
     }
     .control-group { display: flex; align-items: center; gap: 8px; background: #374151; padding: 6px 10px; border-radius: 5px; font-size: 13px; }
@@ -18,10 +18,14 @@
       padding: 5px 8px; border-radius: 4px; border: 1px solid #4b5563;
       font-size: 13px; background: #1f2937; color: #fff; font-family: inherit;
     }
-    header textarea { resize: horizontal; min-width: 220px; height: 42px; line-height: 1.3; }
+    header input[type="text"] { width: 115px; }
+    header textarea { resize: horizontal; min-width: 230px; height: 42px; line-height: 1.3; }
     header button.primary { background: #2563eb; border: none; cursor: pointer; font-weight: 600; padding: 7px 12px; }
     header button.primary:hover:not(:disabled) { background: #1d4ed8; }
     header button.primary:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    #dynamic-fields { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .field-pair { display: flex; align-items: center; gap: 5px; }
 
     #workspace { flex: 1; overflow: auto; display: flex; justify-content: center; align-items: flex-start; padding: 24px; position: relative; }
     #empty-state { margin-top: 80px; padding: 40px 60px; border: 2px dashed #9ca3af; border-radius: 8px; color: #4b5563; text-align: center; background: #fff; }
@@ -29,12 +33,12 @@
 
     #stamp-box {
       position: absolute; top: 40px; left: 40px;
-      border: 2.5px solid #dc2626; color: #dc2626;
+      border: 2.5px solid #1d4ed8; color: #1d4ed8;
       padding: 6px 14px; font-family: Helvetica, Arial, sans-serif;
       font-weight: normal; font-size: 14px; text-align: center;
       cursor: move; user-select: none;
       background: rgba(255, 255, 255, 0.78);
-      line-height: 1.3; white-space: pre; border-radius: 2px;
+      line-height: 1.35; white-space: pre; border-radius: 2px;
     }
 
     #status { margin-left: auto; font-size: 12px; color: #d1d5db; }
@@ -48,29 +52,28 @@
   </div>
 
   <div class="control-group">
-    <label for="preset-select">Preset:</label>
+    <label for="preset-select">Stempel:</label>
     <select id="preset-select"></select>
-    <label for="date-helper" title="Quickly set {{DATE}} value">Date:</label>
-    <input type="date" id="date-helper" />
+    <div id="dynamic-fields"></div>
   </div>
 
   <div class="control-group">
-    <label for="stamp-text" title="Use **text** for bold">Stamp Text:</label>
-    <textarea id="stamp-text" rows="2" placeholder="Use **text** for bold..."></textarea>
+    <label for="stamp-text" title="**Text** wird fett dargestellt">Text:</label>
+    <textarea id="stamp-text" rows="2"></textarea>
   </div>
 
   <div class="control-group">
-    <label for="page-select">Page:</label>
+    <label for="page-select">Seite:</label>
     <select id="page-select" disabled></select>
-    <button id="download-btn" class="primary" disabled>Download Stamped PDF</button>
+    <button id="download-btn" class="primary" disabled>PDF herunterladen</button>
   </div>
 
-  <span id="status">Loading presets...</span>
+  <span id="status">Lade Vorlagen...</span>
 </header>
 
 <div id="workspace">
   <div id="empty-state">
-    <p><strong>Drop a PDF file anywhere here</strong> or use the file picker above.</p>
+    <p><strong>PDF-Datei hierhin ziehen</strong> oder oben auswählen.</p>
   </div>
   <div id="page-container">
     <canvas id="pdf-canvas"></canvas>
@@ -84,21 +87,53 @@
 
   const RENDER_SCALE = 1.5;
 
+  const FALLBACK_PRESETS = [
+    {
+      id: 'kontonummer',
+      name: 'Kontonummer',
+      color: '#1d4ed8',
+      fields: [{ key: 'konto', label: 'Kontonummer', type: 'text', placeholder: 'z.B. 4200' }],
+      template: '**Konto:** {{konto}}'
+    },
+    {
+      id: 'zur-zahlung',
+      name: 'Zur Zahlung geben',
+      color: '#15803d',
+      fields: [
+        { key: 'datum', label: 'Datum', type: 'date', default: 'TODAY' },
+        { key: 'visum', label: 'Visum', type: 'text', placeholder: 'Kürzel' }
+      ],
+      template: '**Zur Zahlung geben**\nDatum: {{datum}} | Visum: {{visum}}'
+    },
+    {
+      id: 'freigegeben',
+      name: 'Freigegeben',
+      color: '#dc2626',
+      fields: [
+        { key: 'datum', label: 'Datum', type: 'date', default: 'TODAY' },
+        { key: 'visum', label: 'Visum', type: 'text', placeholder: 'Kürzel' }
+      ],
+      template: '**Freigegeben**\nDatum: {{datum}} | Visum: {{visum}}'
+    }
+  ];
+
   let presets = [];
-  let activeColor = '#dc2626';
+  let activePreset = null;
+  let activeColor = '#1d4ed8';
   let originalPdfBytes = null;
-  let originalFileName = 'document.pdf';
+  let originalFileName = 'dokument.pdf';
   let pdfJsDoc = null;
   let currentPageNum = 1;
 
   const presetSelect = document.getElementById('preset-select');
-  const dateHelper = document.getElementById('date-helper');
+  const dynamicFieldsEl = document.getElementById('dynamic-fields');
   const stampText = document.getElementById('stamp-text');
   const stampBox = document.getElementById('stamp-box');
   const statusEl = document.getElementById('status');
 
-  // Default date helper to today (YYYY-MM-DD for the native date input)
-  dateHelper.value = new Date().toISOString().split('T')[0];
+  function getTodayIso() {
+    return new Date().toISOString().split('T')[0];
+  }
 
   function formatDateSwiss(isoDate) {
     if (!isoDate || !isoDate.includes('-')) return isoDate;
@@ -106,7 +141,6 @@
     return `${day}.${month}.${year}`;
   }
 
-  // Splits a line like "**RECEIVED** 08.12.2026" into regular and bold segments
   function parseFormattedLine(line) {
     const parts = line.split(/(\*\*.*?\*\*)/g).filter(Boolean);
     return parts.map(part => {
@@ -117,15 +151,14 @@
     });
   }
 
-  // Load presets.json from repository
+  // Load presets.json in exact array order
   async function initPresets() {
     try {
       const res = await fetch('./presets.json', { cache: 'no-store' });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       presets = await res.json();
     } catch {
-      presets = [{ id: 'default', name: 'Approved', template: '**APPROVED**\n{{DATE}}', color: '#dc2626' }];
-      statusEl.textContent = 'Using fallback preset (presets.json not found).';
+      presets = FALLBACK_PRESETS;
     }
 
     presetSelect.innerHTML = '';
@@ -136,21 +169,62 @@
       presetSelect.appendChild(opt);
     });
 
-    applySelectedPreset();
-    if (statusEl.textContent === 'Loading presets...') {
-      statusEl.textContent = 'Select or drop a PDF';
-    }
+    selectPreset(presets[0]?.id);
+    statusEl.textContent = 'PDF auswählen oder ablegen';
   }
 
-  function applySelectedPreset() {
-    const preset = presets.find(p => p.id === presetSelect.value) || presets[0];
-    if (!preset) return;
+  // Build input fields matching the selected preset
+  function selectPreset(presetId) {
+    activePreset = presets.find(p => p.id === presetId) || presets[0];
+    if (!activePreset) return;
 
-    activeColor = preset.color || '#dc2626';
-    const rawDate = dateHelper.value || new Date().toISOString().split('T')[0];
-    const formattedDate = formatDateSwiss(rawDate);
+    activeColor = activePreset.color || '#1d4ed8';
+    dynamicFieldsEl.innerHTML = '';
 
-    stampText.value = preset.template.replaceAll('{{DATE}}', formattedDate);
+    (activePreset.fields || []).forEach(field => {
+      const wrapper = document.createElement('div');
+      wrapper.className = 'field-pair';
+
+      const label = document.createElement('label');
+      const inputId = `dyn-field-${field.key}`;
+      label.setAttribute('for', inputId);
+      label.textContent = `${field.label}:`;
+
+      const input = document.createElement('input');
+      input.id = inputId;
+      input.type = field.type || 'text';
+      input.dataset.key = field.key;
+
+      if (field.type === 'date') {
+        input.value = field.default === 'TODAY' ? getTodayIso() : (field.default || '');
+      } else {
+        input.value = field.default || '';
+        if (field.placeholder) input.placeholder = field.placeholder;
+      }
+
+      input.addEventListener('input', rebuildTemplateFromFields);
+
+      wrapper.appendChild(label);
+      wrapper.appendChild(input);
+      dynamicFieldsEl.appendChild(wrapper);
+    });
+
+    rebuildTemplateFromFields();
+  }
+
+  // Replace {{key}} placeholders in template with current dynamic field values
+  function rebuildTemplateFromFields() {
+    if (!activePreset) return;
+    let text = activePreset.template;
+
+    const inputs = dynamicFieldsEl.querySelectorAll('input[data-key]');
+    inputs.forEach(input => {
+      const key = input.dataset.key;
+      const val = input.type === 'date' ? formatDateSwiss(input.value) : input.value;
+      text = text.replaceAll(`{{${key}}}`, val);
+    });
+
+    stampText.value = text;
     syncPreview();
   }
 
@@ -171,8 +245,7 @@
     stampBox.style.color = activeColor;
   }
 
-  presetSelect.addEventListener('change', applySelectedPreset);
-  dateHelper.addEventListener('change', applySelectedPreset);
+  presetSelect.addEventListener('change', (e) => selectPreset(e.target.value));
   stampText.addEventListener('input', syncPreview);
 
   initPresets();
@@ -180,11 +253,11 @@
   // --- PDF LOADING & RENDERING ---
   async function loadLocalFile(file) {
     if (!file || file.type !== 'application/pdf') {
-      statusEl.textContent = 'Please select a valid PDF file.';
+      statusEl.textContent = 'Bitte eine gültige PDF-Datei auswählen.';
       return;
     }
-    originalFileName = file.name.replace(/\.pdf$/i, '') + '_stamped.pdf';
-    statusEl.textContent = 'Loading PDF...';
+    originalFileName = file.name.replace(/\.pdf$/i, '') + '_gestempelt.pdf';
+    statusEl.textContent = 'PDF wird geladen...';
 
     originalPdfBytes = await file.arrayBuffer();
     pdfJsDoc = await getDocument({ data: originalPdfBytes.slice(0) }).promise;
@@ -194,7 +267,7 @@
     for (let i = 1; i <= pdfJsDoc.numPages; i++) {
       const opt = document.createElement('option');
       opt.value = i;
-      opt.textContent = `Page ${i} of ${pdfJsDoc.numPages}`;
+      opt.textContent = `Seite ${i} von ${pdfJsDoc.numPages}`;
       pageSelect.appendChild(opt);
     }
     pageSelect.disabled = false;
@@ -205,7 +278,7 @@
     document.getElementById('download-btn').disabled = false;
 
     await renderPage(1);
-    statusEl.textContent = 'Edit text if needed, drag stamp, then Download.';
+    statusEl.textContent = 'Felder ausfüllen, Stempel platzieren & herunterladen.';
   }
 
   document.getElementById('file-input').addEventListener('change', (e) => {
@@ -257,7 +330,7 @@
 
   // --- BURN VECTOR STAMP & DOWNLOAD ---
   document.getElementById('download-btn').addEventListener('click', async () => {
-    statusEl.textContent = 'Generating stamped PDF...';
+    statusEl.textContent = 'Stempel wird erstellt...';
     const { PDFDocument, StandardFonts, rgb } = window.PDFLib;
     const pdfDoc = await PDFDocument.load(originalPdfBytes);
     const page = pdfDoc.getPages()[currentPageNum - 1];
@@ -276,7 +349,6 @@
     const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
     const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
 
-    // Draw border rectangle
     page.drawRectangle({
       x: pdfX,
       y: pdfY,
@@ -286,7 +358,6 @@
       borderWidth: 1.8
     });
 
-    // Draw each line with mixed regular/bold segments centered inside the stamp box
     const lines = (stampText.value || '').split('\n');
     const fontSize = 10.5;
     const lineHeight = 13;
@@ -328,7 +399,7 @@
     a.click();
     URL.revokeObjectURL(url);
 
-    statusEl.textContent = 'Stamped PDF downloaded!';
+    statusEl.textContent = 'Gestempeltes PDF heruntergeladen!';
   });
 </script>
 </body>
