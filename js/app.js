@@ -22,6 +22,7 @@ const FALLBACK_PRESETS = [
     name: 'Konto zuweisen',
     color: '#1d4ed8',
     allowedUsers: [],
+    allowedGroups: [],
     fields: [
       { key: 'konto', label: 'Kontonummer', type: 'text', placeholder: 'z.B. 4200' }
     ],
@@ -32,6 +33,7 @@ const FALLBACK_PRESETS = [
     name: 'Rechnung freigeben',
     color: '#dc2626',
     allowedUsers: [],
+    allowedGroups: [],
     fields: [],
     template: '**Rechnung formell geprüft**\n**und freigegeben**\n{{datum}} {{visum}}'
   }
@@ -49,6 +51,7 @@ let activeColor = '#15803d';
 let originalPdfBytes = null;
 let isDriveDocument = false;
 let currentUserEmail = '';
+let currentUserGroups = [];
 let pdfJsDoc = null;
 let currentPageNum = 1;
 
@@ -91,7 +94,6 @@ function renderFormattedHtml(text) {
   }).join('\n');
 }
 
-// Returns 'review' | 'assignment' | 'approve' | null (when all 3 steps are done)
 function getRequiredPresetIdFromMetadata(properties = {}) {
   const isReviewed = properties.reviewed === 'true';
   const isAssigned = properties.assigned === 'true';
@@ -103,13 +105,26 @@ function getRequiredPresetIdFromMetadata(properties = {}) {
   return null;
 }
 
-function isUserAllowedForPreset(preset, email) {
+function isUserAllowedForPreset(preset, email, groups = []) {
   if (!preset) return false;
-  const allowed = preset.allowedUsers;
-  if (!Array.isArray(allowed) || allowed.length === 0) return true;
-  if (!email) return false;
-  const normalized = email.trim().toLowerCase();
-  return allowed.some(u => u.trim().toLowerCase() === normalized);
+
+  const allowedUsers = Array.isArray(preset.allowedUsers) ? preset.allowedUsers : [];
+  const allowedGroups = Array.isArray(preset.allowedGroups) ? preset.allowedGroups : [];
+
+  // Unrestricted if neither allowedUsers nor allowedGroups is configured
+  if (allowedUsers.length === 0 && allowedGroups.length === 0) return true;
+
+  const normalizedEmail = (email || '').trim().toLowerCase();
+  if (normalizedEmail && allowedUsers.some(u => u.trim().toLowerCase() === normalizedEmail)) {
+    return true;
+  }
+
+  const normalizedUserGroups = new Set(groups.map(g => g.trim().toLowerCase()));
+  if (allowedGroups.some(g => normalizedUserGroups.has(g.trim().toLowerCase()))) {
+    return true;
+  }
+
+  return false;
 }
 
 function formatWorkflowBadge(fileName, properties = {}) {
@@ -242,11 +257,10 @@ function syncPreview() {
 
 presetSelect.addEventListener('change', (e) => selectPreset(e.target.value));
 
-// Applies workflow state & user permissions to the UI
+// Applies workflow state & user/group permissions to the UI
 function applyDriveWorkflowState(properties = {}) {
   const requiredId = getRequiredPresetIdFromMetadata(properties);
 
-  // 1. All three stamps (review, assignment, approve) already present -> Done
   if (!requiredId) {
     renderPresetOptions(null, true);
     clearActiveStampUI();
@@ -254,12 +268,10 @@ function applyDriveWorkflowState(properties = {}) {
     return;
   }
 
-  // 2. Load the required preset for the current step
   renderPresetOptions(requiredId, false);
   selectPreset(requiredId);
 
-  // 3. Check whether the logged-in user is authorized for this step
-  if (isUserAllowedForPreset(activePreset, currentUserEmail)) {
+  if (isUserAllowedForPreset(activePreset, currentUserEmail, currentUserGroups)) {
     stampBox.hidden = false;
     applySaveBtn.disabled = false;
     statusEl.textContent = `Nächster Schritt: „${activePreset.name}“ platzieren & speichern.`;
@@ -325,6 +337,7 @@ async function loadDriveDocument({ silent = false } = {}) {
     driveAuthBtn.hidden = true;
 
     currentUserEmail = await drive.fetchUserEmail();
+    currentUserGroups = await drive.fetchUserGroups(currentUserEmail);
 
     if (drive.isDriveLaunch) {
       statusEl.textContent = 'PDF und Metadaten werden aus Google Drive geladen...';
@@ -346,7 +359,7 @@ driveAuthBtn.addEventListener('click', () => loadDriveDocument({ silent: false }
 // --- APPLY STAMP & SAVE REVISION + METADATA TO GOOGLE DRIVE ---
 applySaveBtn.addEventListener('click', async () => {
   if (!isDriveDocument || !drive.isDriveLaunch || !originalPdfBytes || !activePreset) return;
-  if (!isUserAllowedForPreset(activePreset, currentUserEmail)) {
+  if (!isUserAllowedForPreset(activePreset, currentUserEmail, currentUserGroups)) {
     statusEl.textContent = `Keine Berechtigung für „${activePreset.name}“.`;
     return;
   }

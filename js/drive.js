@@ -1,4 +1,8 @@
-const SCOPES = 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.install';
+const SCOPES = [
+  'https://www.googleapis.com/auth/drive.file',
+  'https://www.googleapis.com/auth/drive.install',
+  'https://www.googleapis.com/auth/cloud-identity.groups.readonly'
+].join(' ');
 
 export class DriveClient {
   constructor(clientId, onStatusChange) {
@@ -10,6 +14,7 @@ export class DriveClient {
     this.fileName = null;
     this.properties = {};
     this.userEmail = '';
+    this.userGroups = [];
   }
 
   extractFileIdFromUrl() {
@@ -77,6 +82,37 @@ export class DriveClient {
     return this.userEmail;
   }
 
+  async fetchUserGroups(email = this.userEmail) {
+    if (!email) return [];
+    const groups = new Set();
+    let pageToken = '';
+
+    do {
+      const url = new URL('https://cloudidentity.googleapis.com/v1/groups/-/memberships:searchDirectGroups');
+      url.searchParams.set('query', `member_key_id == '${email}'`);
+      if (pageToken) url.searchParams.set('pageToken', pageToken);
+
+      const res = await fetch(url.toString(), {
+        headers: { Authorization: `Bearer ${this.accessToken}` }
+      });
+
+      if (!res.ok) {
+        console.warn('Gruppenabfrage fehlgeschlagen:', res.status);
+        break;
+      }
+
+      const data = await res.json();
+      for (const m of data.memberships || []) {
+        const groupEmail = m.groupKey?.id;
+        if (groupEmail) groups.add(groupEmail.trim().toLowerCase());
+      }
+      pageToken = data.nextPageToken || '';
+    } while (pageToken);
+
+    this.userGroups = [...groups];
+    return this.userGroups;
+  }
+
   async fetchFileMetadata(fileId = this.fileId) {
     const res = await fetch(
       `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,name,mimeType,properties`,
@@ -91,6 +127,7 @@ export class DriveClient {
 
   async downloadPdfBytes(fileId = this.fileId) {
     await this.fetchUserEmail();
+    await this.fetchUserGroups(this.userEmail);
     const meta = await this.fetchFileMetadata(fileId);
     const res = await fetch(
       `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`,
@@ -102,7 +139,8 @@ export class DriveClient {
       arrayBuffer,
       fileName: meta.name,
       properties: this.properties,
-      userEmail: this.userEmail
+      userEmail: this.userEmail,
+      userGroups: this.userGroups
     };
   }
 
