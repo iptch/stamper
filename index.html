@@ -5,7 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>IPT | PDF-Stempel</title>
   <link rel="stylesheet" href="./styles.css" />
-  <script src="https://apis.google.com/js/api.js" async defer></script>
   <script src="./lib/pdf-lib.min.js"></script>
   <script type="module" src="./js/app.js"></script>
 </head>
@@ -58,6 +57,40 @@
     </div>
   </section>
 </main>
+
+<dialog id="folder-modal" class="folder-modal" aria-labelledby="folder-modal-title">
+  <div class="folder-modal-card">
+    <div class="folder-modal-header">
+      <h2 id="folder-modal-title">Zielordner in Google Drive wählen</h2>
+      <button id="folder-modal-close" type="button" class="icon-btn" aria-label="Schliessen">✕</button>
+    </div>
+
+    <div class="folder-url-box">
+      <label for="folder-url-input">Drive-Ordner-Link oder Ordner-ID einfügen:</label>
+      <div class="folder-url-row">
+        <input type="text" id="folder-url-input" placeholder="https://drive.google.com/drive/folders/..." />
+        <button id="folder-url-apply" type="button" class="secondary">Übernehmen</button>
+      </div>
+    </div>
+
+    <div class="folder-browser">
+      <div class="folder-toolbar">
+        <div id="folder-breadcrumbs" class="folder-breadcrumbs"></div>
+        <button id="folder-new-btn" type="button" class="secondary">+ Neuer Ordner</button>
+      </div>
+      <ul id="folder-list" class="folder-list"></ul>
+      <p id="folder-empty-hint" class="folder-hint" hidden>Keine Unterordner gefunden. Du kannst diesen Ordner direkt wählen oder oben einen Drive-Link einfügen.</p>
+    </div>
+
+    <div class="folder-modal-footer">
+      <span id="folder-current-label" class="folder-selected-label">Aktuell: Meine Ablage (Root)</span>
+      <div class="folder-footer-actions">
+        <button id="folder-cancel-btn" type="button">Abbrechen</button>
+        <button id="folder-confirm-btn" type="button" class="primary">Diesen Ordner wählen</button>
+      </div>
+    </div>
+  </div>
+</dialog>
 
 </body>
 </html>

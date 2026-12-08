@@ -6,12 +6,12 @@ const SCOPES = [
 
 const REDIRECT_URI = `${window.location.origin}${window.location.pathname}`;
 const TOKEN_STORAGE_KEY = 'ipt_stamper_oauth_token';
+const SAVED_FOLDER_KEY = 'ipt_stamper_last_folder';
 
 export class DriveClient {
-  constructor(clientId, apiKey, onStatusChange) {
+  constructor(clientId, onStatusChange) {
     this.clientId = clientId;
-    this.apiKey = apiKey;
-    this.onStatus = onStatusChange || (() => { });
+    this.onStatus = onStatusChange || (() => {});
     this.accessToken = null;
     this.rawStateParam = null;
     this.fileId = null;
@@ -21,9 +21,47 @@ export class DriveClient {
     this.properties = {};
     this.userEmail = '';
     this.userGroups = [];
-    this._pickerLoaded = false;
 
+    this._restoreSavedFolder();
     this._parseUrlAndStorage();
+  }
+
+  _restoreSavedFolder() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(SAVED_FOLDER_KEY) || 'null');
+      if (saved && saved.id) {
+        this.targetFolderId = saved.id;
+        this.targetFolderName = saved.name || saved.id;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  setTargetFolder(id, name) {
+    this.targetFolderId = id || null;
+    this.targetFolderName = id ? (name || id) : null;
+    try {
+      if (id) {
+        localStorage.setItem(SAVED_FOLDER_KEY, JSON.stringify({ id: this.targetFolderId, name: this.targetFolderName }));
+      } else {
+        localStorage.removeItem(SAVED_FOLDER_KEY);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  // Accepts either a full Drive folder URL or a raw folder ID
+  parseFolderIdFromInput(rawInput) {
+    const trimmed = (rawInput || '').trim();
+    if (!trimmed) return null;
+    const urlMatch = trimmed.match(/\/folders\/([a-zA-Z0-9_-]+)/);
+    if (urlMatch) return urlMatch[1];
+    const idParamMatch = trimmed.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+    if (idParamMatch) return idParamMatch[1];
+    if (/^[a-zA-Z0-9_-]{10,}$/.test(trimmed)) return trimmed;
+    return null;
   }
 
   _parseUrlAndStorage() {
@@ -36,10 +74,11 @@ export class DriveClient {
       try {
         const parsed = JSON.parse(stateParam);
         this.fileId = parsed.ids?.[0] ?? null;
-        this.targetFolderId = parsed.folderId ?? null;
+        if (parsed.folderId) {
+          this.targetFolderId = parsed.folderId;
+        }
       } catch {
         this.fileId = null;
-        this.targetFolderId = null;
       }
     }
 
@@ -80,7 +119,7 @@ export class DriveClient {
     return Boolean(this.accessToken);
   }
 
-  async init() { }
+  async init() {}
 
   requestToken({ silent = false } = {}) {
     if (this.accessToken) {
@@ -107,73 +146,64 @@ export class DriveClient {
     }
 
     window.location.replace(authUrl.toString());
-    return new Promise(() => { });
+    return new Promise(() => {});
   }
 
-  _loadPickerApi() {
-    if (this._pickerLoaded && window.google?.picker) {
-      return Promise.resolve();
+  // Lists folders accessible to the app (drive.file scope)
+  async listFolders(parentId = null) {
+    const queryParts = [
+      "mimeType = 'application/vnd.google-apps.folder'",
+      'trashed = false'
+    ];
+    if (parentId) {
+      queryParts.push(`'${parentId}' in parents`);
     }
-    return new Promise((resolve, reject) => {
-      const loadModule = () => {
-        window.gapi.load('picker', {
-          callback: () => {
-            this._pickerLoaded = true;
-            resolve();
-          },
-          onerror: () => reject(new Error('Google Picker API konnte nicht geladen werden.'))
-        });
-      };
 
-      if (window.gapi) {
-        loadModule();
-      } else {
-        window.addEventListener('load', loadModule, { once: true });
+    const url = new URL('https://www.googleapis.com/drive/v3/files');
+    url.searchParams.set('q', queryParts.join(' and '));
+    url.searchParams.set('fields', 'files(id, name)');
+    url.searchParams.set('orderBy', 'name');
+    url.searchParams.set('pageSize', '50');
+    url.searchParams.set('supportsAllDrives', 'true');
+    url.searchParams.set('includeItemsFromAllDrives', 'true');
+
+    const res = await fetch(url.toString(), {
+      headers: { Authorization: `Bearer ${this.accessToken}` }
+    });
+    if (res.status === 401) {
+      this._clearTokenAndReauth();
+    }
+    if (!res.ok) throw new Error(`Ordner konnten nicht geladen werden (${res.status})`);
+    const data = await res.json();
+    return data.files || [];
+  }
+
+  // Creates a new folder in Drive (automatically granted full drive.file access)
+  async createFolder(name, parentId = null) {
+    const metadata = {
+      name,
+      mimeType: 'application/vnd.google-apps.folder'
+    };
+    if (parentId) {
+      metadata.parents = [parentId];
+    }
+
+    const res = await fetch(
+      'https://www.googleapis.com/drive/v3/files?supportsAllDrives=true&fields=id,name',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${this.accessToken}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(metadata)
       }
-    });
-  }
-
-  async openFolderPicker() {
-    if (!this.apiKey || this.apiKey.startsWith('YOUR_')) {
-      throw new Error('Bitte zuerst GOOGLE_API_KEY in js/app.js hinterlegen.');
+    );
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`Ordner konnte nicht erstellt werden (${res.status}): ${errText}`);
     }
-    await this._loadPickerApi();
-
-    // Numeric Google Cloud Project ID is the prefix before '-' in clientId (1079315586858)
-    const appId = this.clientId.split('-')[0];
-
-    return new Promise((resolve) => {
-      const folderView = new window.google.picker.DocsView()
-        .setIncludeFolders(true)
-        .setSelectFolderEnabled(true)
-        .setEnableDrives(true);
-
-      const picker = new window.google.picker.PickerBuilder()
-        .setTitle('Zielordner in Google Drive auswählen')
-        .setAppId(appId)
-        .setOrigin(window.location.origin)
-        .setOAuthToken(this.accessToken)
-        .setDeveloperKey(this.apiKey)
-        .enableFeature(window.google.picker.Feature.SUPPORT_DRIVES)
-        .addView(folderView)
-        .setCallback((data) => {
-          if (data.action === window.google.picker.Action.PICKED) {
-            const doc = data.docs?.[0];
-            if (doc) {
-              this.targetFolderId = doc.id;
-              this.targetFolderName = doc.name;
-              resolve({ id: doc.id, name: doc.name });
-              return;
-            }
-          }
-          if (data.action === window.google.picker.Action.CANCEL) {
-            resolve(null);
-          }
-        })
-        .build();
-
-      picker.setVisible(true);
-    });
+    return res.json();
   }
 
   async ensureUserLoaded() {

@@ -9,7 +9,6 @@ import { DriveClient } from './drive.js';
 
 // === KONFIGURATION ===
 const GOOGLE_CLIENT_ID = '1079315586858-1p2ttmpi89kahuqqr17vrk5dqn1ocsen.apps.googleusercontent.com';
-const GOOGLE_API_KEY = 'AIzaSyCvwR1s0RpU6bgMLtpdKXbSo9VdtxKqwAg';
 
 const FALLBACK_PRESETS = [
   {
@@ -72,7 +71,22 @@ const fileInput = document.getElementById('file-input');
 const emptyStateMsg = document.getElementById('empty-state-msg');
 const statusEl = document.getElementById('status');
 
-const drive = new DriveClient(GOOGLE_CLIENT_ID, GOOGLE_API_KEY, (msg) => {
+// Native folder picker modal elements
+const folderModal = document.getElementById('folder-modal');
+const folderModalClose = document.getElementById('folder-modal-close');
+const folderCancelBtn = document.getElementById('folder-cancel-btn');
+const folderConfirmBtn = document.getElementById('folder-confirm-btn');
+const folderNewBtn = document.getElementById('folder-new-btn');
+const folderUrlInput = document.getElementById('folder-url-input');
+const folderUrlApply = document.getElementById('folder-url-apply');
+const folderBreadcrumbs = document.getElementById('folder-breadcrumbs');
+const folderListEl = document.getElementById('folder-list');
+const folderEmptyHint = document.getElementById('folder-empty-hint');
+const folderCurrentLabel = document.getElementById('folder-current-label');
+
+let modalFolderTrail = [{ id: null, name: 'Meine Ablage (Root)' }];
+
+const drive = new DriveClient(GOOGLE_CLIENT_ID, (msg) => {
   statusEl.textContent = msg;
 });
 
@@ -134,7 +148,9 @@ function isUserAllowedForPreset(preset, email, groups = []) {
 
 function formatWorkflowBadge(fileName, properties = {}, isNewUpload = false) {
   if (isNewUpload) {
-    const folderLabel = drive.targetFolderName ? ` → Ordner: ${drive.targetFolderName}` : ' → Meine Ablage';
+    const folderLabel = drive.targetFolderId
+      ? ` → Ordner: ${drive.targetFolderName || drive.targetFolderId}`
+      : ' → Meine Ablage (Root)';
     return `Neuer Upload: ${fileName}${folderLabel}`;
   }
   const steps = [];
@@ -298,6 +314,11 @@ function applyWorkflowState(properties = {}, isNewLocalUpload = false) {
   }
 
   pickFolderBtn.hidden = !isNewLocalUpload;
+  if (isNewLocalUpload) {
+    pickFolderBtn.textContent = drive.targetFolderId
+      ? `Ordner: ${drive.targetFolderName || drive.targetFolderId}`
+      : 'Zielordner wählen';
+  }
 
   if (isUserAllowedForPreset(activePreset, currentUserEmail, currentUserGroups)) {
     setStampBoxVisible(true);
@@ -306,7 +327,7 @@ function applyWorkflowState(properties = {}, isNewLocalUpload = false) {
       ? 'In Drive hochladen & speichern'
       : 'Stempel in Drive speichern';
     statusEl.textContent = isNewLocalUpload
-      ? `Zielordner wählen (optional), Stempel „${activePreset.name}“ platzieren & hochladen.`
+      ? `Zielordner wählen, Stempel „${activePreset.name}“ platzieren & hochladen.`
       : `Nächster Schritt: „${activePreset.name}“ platzieren & speichern.`;
   } else {
     setStampBoxVisible(false);
@@ -316,21 +337,104 @@ function applyWorkflowState(properties = {}, isNewLocalUpload = false) {
   }
 }
 
-// --- GOOGLE PICKER FOLDER SELECTION ---
-pickFolderBtn.addEventListener('click', async () => {
-  if (!drive.isAuthenticated) return;
-  try {
-    pickFolderBtn.disabled = true;
-    const picked = await drive.openFolderPicker();
-    if (picked) {
-      pickFolderBtn.textContent = `Ordner: ${picked.name}`;
-      driveFileBadge.textContent = formatWorkflowBadge(currentFileName, currentWorkflowProperties, true);
-      statusEl.textContent = `Zielordner „${picked.name}“ ausgewählt.`;
+// --- NATIVE IN-APP FOLDER PICKER MODAL ---
+async function refreshFolderModalView() {
+  const current = modalFolderTrail[modalFolderTrail.length - 1];
+  folderCurrentLabel.textContent = `Aktuell: ${current.name}`;
+
+  folderBreadcrumbs.innerHTML = '';
+  modalFolderTrail.forEach((crumb, idx) => {
+    if (idx > 0) {
+      const sep = document.createElement('span');
+      sep.textContent = '/';
+      folderBreadcrumbs.appendChild(sep);
     }
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'crumb-btn';
+    btn.textContent = crumb.name;
+    btn.addEventListener('click', () => {
+      modalFolderTrail = modalFolderTrail.slice(0, idx + 1);
+      refreshFolderModalView();
+    });
+    folderBreadcrumbs.appendChild(btn);
+  });
+
+  folderListEl.innerHTML = '';
+  folderEmptyHint.hidden = true;
+
+  try {
+    const folders = await drive.listFolders(current.id);
+    if (folders.length === 0) {
+      folderEmptyHint.hidden = false;
+      return;
+    }
+
+    folders.forEach(folder => {
+      const li = document.createElement('li');
+      li.className = 'folder-item';
+      li.innerHTML = `<span>📁 ${folder.name}</span><span>›</span>`;
+      li.addEventListener('click', () => {
+        modalFolderTrail.push({ id: folder.id, name: folder.name });
+        refreshFolderModalView();
+      });
+      folderListEl.appendChild(li);
+    });
   } catch (err) {
-    statusEl.textContent = err.message || 'Ordnerauswahl fehlgeschlagen.';
+    folderEmptyHint.textContent = err.message || 'Ordner konnten nicht geladen werden.';
+    folderEmptyHint.hidden = false;
+  }
+}
+
+function openNativeFolderModal() {
+  modalFolderTrail = [{ id: null, name: 'Meine Ablage (Root)' }];
+  folderUrlInput.value = '';
+  refreshFolderModalView();
+  folderModal.showModal();
+}
+
+function applyChosenFolder(id, name) {
+  drive.setTargetFolder(id, name);
+  pickFolderBtn.textContent = id ? `Ordner: ${name}` : 'Zielordner wählen';
+  driveFileBadge.textContent = formatWorkflowBadge(currentFileName, currentWorkflowProperties, true);
+  statusEl.textContent = id
+    ? `Zielordner „${name}“ ausgewählt.`
+    : 'Zielordner: Meine Ablage (Root).';
+  folderModal.close();
+}
+
+pickFolderBtn.addEventListener('click', openNativeFolderModal);
+folderModalClose.addEventListener('click', () => folderModal.close());
+folderCancelBtn.addEventListener('click', () => folderModal.close());
+
+folderConfirmBtn.addEventListener('click', () => {
+  const current = modalFolderTrail[modalFolderTrail.length - 1];
+  applyChosenFolder(current.id, current.name);
+});
+
+folderUrlApply.addEventListener('click', () => {
+  const parsedId = drive.parseFolderIdFromInput(folderUrlInput.value);
+  if (!parsedId) {
+    statusEl.textContent = 'Ungültiger Google Drive Ordner-Link oder Ordner-ID.';
+    return;
+  }
+  applyChosenFolder(parsedId, `Drive-Ordner (${parsedId.slice(0, 8)}…)`);
+});
+
+folderNewBtn.addEventListener('click', async () => {
+  const name = window.prompt('Name des neuen Ordners in Google Drive:');
+  if (!name || !name.trim()) return;
+
+  try {
+    folderNewBtn.disabled = true;
+    const current = modalFolderTrail[modalFolderTrail.length - 1];
+    const created = await drive.createFolder(name.trim(), current.id);
+    modalFolderTrail.push({ id: created.id, name: created.name });
+    await refreshFolderModalView();
+  } catch (err) {
+    statusEl.textContent = err.message || 'Ordner konnte nicht erstellt werden.';
   } finally {
-    pickFolderBtn.disabled = false;
+    folderNewBtn.disabled = false;
   }
 });
 
@@ -430,17 +534,6 @@ applySaveBtn.addEventListener('click', async () => {
   }
 
   try {
-    // If uploading a new local file and no folder was chosen yet, prompt Google Picker automatically
-    if (!isExistingDriveFile && !drive.targetFolderId) {
-      statusEl.textContent = 'Bitte Zielordner in Google Drive auswählen...';
-      const picked = await drive.openFolderPicker();
-      if (!picked) {
-        statusEl.textContent = 'Upload abgebrochen (kein Zielordner ausgewählt).';
-        return;
-      }
-      pickFolderBtn.textContent = `Ordner: ${picked.name}`;
-    }
-
     applySaveBtn.disabled = true;
     statusEl.textContent = isExistingDriveFile
       ? 'Stempel und Metadaten werden in Google Drive gespeichert...'
