@@ -11,7 +11,7 @@ export class DriveClient {
   constructor(clientId, apiKey, onStatusChange) {
     this.clientId = clientId;
     this.apiKey = apiKey;
-    this.onStatus = onStatusChange || (() => {});
+    this.onStatus = onStatusChange || (() => { });
     this.accessToken = null;
     this.rawStateParam = null;
     this.fileId = null;
@@ -80,7 +80,7 @@ export class DriveClient {
     return Boolean(this.accessToken);
   }
 
-  async init() {}
+  async init() { }
 
   requestToken({ silent = false } = {}) {
     if (this.accessToken) {
@@ -107,7 +107,7 @@ export class DriveClient {
     }
 
     window.location.replace(authUrl.toString());
-    return new Promise(() => {});
+    return new Promise(() => { });
   }
 
   _loadPickerApi() {
@@ -140,12 +140,7 @@ export class DriveClient {
     await this._loadPickerApi();
 
     return new Promise((resolve) => {
-      const myDriveView = new window.google.picker.DocsView(window.google.picker.ViewId.FOLDERS)
-        .setIncludeFolders(true)
-        .setSelectFolderEnabled(true)
-        .setMimeTypes('application/vnd.google-apps.folder');
-
-      const sharedDrivesView = new window.google.picker.DocsView(window.google.picker.ViewId.FOLDERS)
+      const folderView = new window.google.picker.DocsView(window.google.picker.ViewId.FOLDERS)
         .setIncludeFolders(true)
         .setSelectFolderEnabled(true)
         .setEnableDrives(true)
@@ -153,11 +148,11 @@ export class DriveClient {
 
       const picker = new window.google.picker.PickerBuilder()
         .setTitle('Zielordner in Google Drive auswählen')
+        .setOrigin(window.location.origin)
         .setOAuthToken(this.accessToken)
         .setDeveloperKey(this.apiKey)
         .enableFeature(window.google.picker.Feature.SUPPORT_DRIVES)
-        .addView(myDriveView)
-        .addView(sharedDrivesView)
+        .addView(folderView)
         .setCallback((data) => {
           if (data.action === window.google.picker.Action.PICKED) {
             const doc = data.docs?.[0];
@@ -177,7 +172,7 @@ export class DriveClient {
       picker.setVisible(true);
     });
   }
-
+  
   async ensureUserLoaded() {
     await this.fetchUserEmail();
     await this.fetchUserGroups(this.userEmail);
