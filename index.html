@@ -3,33 +3,232 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>PDF Stamper PoC</title>
+  <title>IPT | PDF-Stempel</title>
   <script src="./lib/pdf-lib.min.js"></script>
   <style>
     * { box-sizing: border-box; }
-    body { font-family: system-ui, sans-serif; margin: 0; background: #f3f4f6; display: flex; flex-direction: column; height: 100vh; }
-    header {
-      background: #1f2937; color: #f9fafb; padding: 10px 16px;
-      display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
-      border-bottom: 1px solid #374151;
+    :root {
+      color-scheme: light;
+      --ipt-blue: #24178f;
+      --ipt-indigo: #342ab4;
+      --ipt-pink: #e83d76;
+      --ink: #211f38;
+      --muted: #6b6980;
+      --line: #e4e2ed;
     }
-    .control-group { display: flex; align-items: center; gap: 8px; background: #374151; padding: 6px 10px; border-radius: 5px; font-size: 13px; }
-    header input, header select, header textarea, header button {
-      padding: 5px 8px; border-radius: 4px; border: 1px solid #4b5563;
-      font-size: 13px; background: #1f2937; color: #fff; font-family: inherit;
+    body {
+      font-family: system-ui, sans-serif;
+      margin: 0;
+      min-height: 100vh;
+      color: var(--ink);
+      background: #f5f4f9;
     }
-    header input[type="text"] { width: 115px; }
-    header textarea { resize: horizontal; min-width: 230px; height: 42px; line-height: 1.3; }
-    header button.primary { background: #2563eb; border: none; cursor: pointer; font-weight: 600; padding: 7px 12px; }
-    header button.primary:hover:not(:disabled) { background: #1d4ed8; }
-    header button.primary:disabled { opacity: 0.5; cursor: not-allowed; }
-
+    .brand-header {
+      color: #fff;
+      background:
+        radial-gradient(ellipse at 82% 100%, rgba(71, 135, 224, 0.45), transparent 44%),
+        linear-gradient(112deg, #211487 0%, #3026a8 58%, #253b9f 100%);
+    }
+    .brand-nav {
+      max-width: 1320px;
+      height: 72px;
+      margin: 0 auto;
+      padding: 0 32px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .brand {
+      color: #fff;
+      font-size: 36px;
+      font-weight: 800;
+      letter-spacing: -3px;
+      line-height: 1;
+      text-decoration: none;
+    }
+    .brand-note {
+      border: 1px solid rgba(255, 255, 255, 0.5);
+      border-radius: 999px;
+      padding: 8px 15px;
+      color: #fff;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .hero {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 26px 32px 76px;
+    }
+    .hero-kicker {
+      margin: 0 0 10px;
+      color: #f4a8c3;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+    }
+    .hero h1 {
+      margin: 0;
+      font-family: Georgia, "Times New Roman", serif;
+      font-size: clamp(36px, 5vw, 56px);
+      font-weight: 700;
+      letter-spacing: -0.035em;
+      line-height: 1.08;
+    }
+    .hero p:last-child {
+      max-width: 650px;
+      margin: 14px 0 0;
+      color: rgba(255, 255, 255, 0.85);
+      font-size: 16px;
+      line-height: 1.6;
+    }
+    main {
+      max-width: 1320px;
+      margin: -42px auto 0;
+      padding: 0 32px 40px;
+    }
+    .controls-panel {
+      display: grid;
+      grid-template-columns: minmax(190px, 1fr) minmax(280px, 1.5fr) minmax(240px, 1.15fr) minmax(210px, 1fr);
+      gap: 12px;
+      padding: 18px;
+      border: 1px solid rgba(35, 25, 135, 0.08);
+      border-radius: 16px;
+      background: #fff;
+      box-shadow: 0 12px 32px rgba(31, 26, 83, 0.12);
+    }
+    .control-group {
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 10px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: #fff;
+      font-size: 13px;
+    }
+    .control-group label {
+      color: #4d4a62;
+      font-weight: 600;
+    }
+    .controls-panel input,
+    .controls-panel select,
+    .controls-panel textarea,
+    .controls-panel button {
+      min-height: 38px;
+      padding: 7px 10px;
+      border: 1px solid #d8d6e3;
+      border-radius: 7px;
+      background: #fff;
+      color: var(--ink);
+      font: inherit;
+    }
+    .controls-panel input:focus-visible,
+    .controls-panel select:focus-visible,
+    .controls-panel textarea:focus-visible,
+    .controls-panel button:focus-visible {
+      outline: 3px solid rgba(232, 61, 118, 0.3);
+      outline-offset: 1px;
+    }
+    .controls-panel input[type="file"] {
+      width: 100%;
+      min-width: 0;
+      padding: 5px;
+      font-size: 12px;
+    }
+    .controls-panel input[type="file"]::file-selector-button {
+      margin-right: 8px;
+      padding: 6px 9px;
+      border: 0;
+      border-radius: 5px;
+      background: #f0eef9;
+      color: var(--ipt-blue);
+      font: inherit;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .controls-panel input[type="text"],
+    .controls-panel input[type="date"],
+    .controls-panel select { min-width: 0; }
+    .controls-panel textarea {
+      width: 100%;
+      min-width: 0;
+      min-height: 74px;
+      resize: vertical;
+      line-height: 1.4;
+    }
+    .controls-panel button.primary {
+      border-color: var(--ipt-pink);
+      background: var(--ipt-pink);
+      color: #fff;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .controls-panel button.primary:hover:not(:disabled) { background: #cf2e66; }
+    .controls-panel button.primary:disabled { opacity: 0.48; cursor: not-allowed; }
+    #preset-select { flex: 1; }
     #dynamic-fields { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .field-pair { display: flex; align-items: center; gap: 5px; }
-
-    #workspace { flex: 1; overflow: auto; display: flex; justify-content: center; align-items: flex-start; padding: 24px; position: relative; }
-    #empty-state { margin-top: 80px; padding: 40px 60px; border: 2px dashed #9ca3af; border-radius: 8px; color: #4b5563; text-align: center; background: #fff; }
-    #page-container { position: relative; box-shadow: 0 4px 12px rgba(0,0,0,0.15); background: white; display: none; }
+    .page-controls { align-content: start; }
+    #page-select { flex: 1; }
+    #download-btn { width: 100%; }
+    #status {
+      grid-column: 1 / -1;
+      padding: 2px 4px 0;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    #workspace {
+      min-height: 440px;
+      margin-top: 18px;
+      overflow: auto;
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+      padding: 32px;
+      position: relative;
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      background:
+        radial-gradient(ellipse at center, rgba(52, 42, 180, 0.035), transparent 65%),
+        #fff;
+    }
+    #empty-state {
+      width: min(100%, 560px);
+      align-self: center;
+      padding: 44px 28px;
+      border: 2px dashed #c9c5dc;
+      border-radius: 14px;
+      color: #4d4a62;
+      text-align: center;
+      background: #fbfaff;
+    }
+    #empty-state p { margin: 0; line-height: 1.6; }
+    #empty-state strong { color: var(--ipt-blue); }
+    #page-container {
+      position: relative;
+      box-shadow: 0 8px 28px rgba(24, 21, 64, 0.18);
+      background: white;
+      display: none;
+    }
+    #pdf-canvas { display: block; }
+    @media (max-width: 1050px) {
+      .controls-panel { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 620px) {
+      .brand-nav { height: 62px; padding: 0 20px; }
+      .brand { font-size: 32px; }
+      .brand-note { padding: 7px 11px; font-size: 11px; }
+      .hero { padding: 24px 20px 68px; }
+      .hero p:last-child { font-size: 14px; }
+      main { padding: 0 14px 24px; }
+      .controls-panel { grid-template-columns: minmax(0, 1fr); gap: 9px; padding: 12px; }
+      .control-group { padding: 9px; }
+      #workspace { min-height: 340px; padding: 18px; }
+      #empty-state { padding: 36px 18px; }
+    }
 
     #stamp-box {
       position: absolute; top: 40px; left: 40px;
@@ -40,46 +239,54 @@
       background: rgba(255, 255, 255, 0.78);
       line-height: 1.35; white-space: pre; border-radius: 2px;
     }
-
-    #status { margin-left: auto; font-size: 12px; color: #d1d5db; }
   </style>
 </head>
 <body>
 
-<header>
-  <div class="control-group">
-    <input type="file" id="file-input" accept="application/pdf" />
+<header class="brand-header">
+  <div class="hero">
+    <p class="hero-kicker">IPT · Work in progress</p>
+    <h1>PDF-Stempel</h1>
+    <p>Dokument hochladen, Stempel anpassen und direkt an der gewünschten Stelle platzieren.</p>
   </div>
-
-  <div class="control-group">
-    <label for="preset-select">Stempel:</label>
-    <select id="preset-select"></select>
-    <div id="dynamic-fields"></div>
-  </div>
-
-  <div class="control-group">
-    <label for="stamp-text" title="**Text** wird fett dargestellt">Text:</label>
-    <textarea readonly id="stamp-text" rows="4"></textarea>
-  </div>
-
-  <div class="control-group">
-    <label for="page-select">Seite:</label>
-    <select id="page-select" disabled></select>
-    <button id="download-btn" class="primary" disabled>PDF herunterladen</button>
-  </div>
-
-  <span id="status">Lade Vorlagen...</span>
 </header>
 
-<div id="workspace">
-  <div id="empty-state">
-    <p><strong>PDF-Datei hierhin ziehen</strong> oder oben auswählen.</p>
-  </div>
-  <div id="page-container">
-    <canvas id="pdf-canvas"></canvas>
-    <div id="stamp-box"></div>
-  </div>
-</div>
+<main>
+  <section class="controls-panel" aria-label="Stempel konfigurieren">
+    <div class="control-group">
+      <input type="file" id="file-input" accept="application/pdf" aria-label="PDF-Datei auswählen" />
+    </div>
+
+    <div class="control-group">
+      <label for="preset-select">Stempel:</label>
+      <select id="preset-select"></select>
+      <div id="dynamic-fields"></div>
+    </div>
+
+    <div class="control-group">
+      <label for="stamp-text" title="**Text** wird fett dargestellt">Text:</label>
+      <textarea readonly id="stamp-text" rows="4"></textarea>
+    </div>
+
+    <div class="control-group page-controls">
+      <label for="page-select">Seite:</label>
+      <select id="page-select" disabled></select>
+      <button id="download-btn" class="primary" disabled>PDF herunterladen</button>
+    </div>
+
+    <span id="status" role="status" aria-live="polite">Lade Vorlagen...</span>
+  </section>
+
+  <section id="workspace" aria-label="PDF-Vorschau">
+    <div id="empty-state">
+      <p><strong>PDF-Datei hierhin ziehen</strong> oder oben auswählen.</p>
+    </div>
+    <div id="page-container">
+      <canvas id="pdf-canvas"></canvas>
+      <div id="stamp-box"></div>
+    </div>
+  </section>
+</main>
 
 <script type="module">
   import { getDocument, GlobalWorkerOptions } from './lib/pdf.min.mjs';
