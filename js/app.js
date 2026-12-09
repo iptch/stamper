@@ -100,18 +100,22 @@ function formatDateSwiss(isoDate) {
   return `${day}.${month}.${year}`;
 }
 
-function renderFormattedHtml(text) {
+function renderFormattedNodes(container, text) {
+  container.replaceChildren();
   const lines = (text || ' ').split('\n');
-  return lines.map(line => {
+  lines.forEach((line, idx) => {
+    if (idx > 0) container.appendChild(document.createTextNode('\n'));
     const segments = parseFormattedLine(line);
-    return segments.map(seg => {
-      const escaped = seg.text
-        .replaceAll('&', '&amp;')
-        .replaceAll('<', '&lt;')
-        .replaceAll('>', '&gt;');
-      return seg.bold ? `<strong>${escaped}</strong>` : escaped;
-    }).join('');
-  }).join('\n');
+    segments.forEach(seg => {
+      if (seg.bold) {
+        const strong = document.createElement('strong');
+        strong.textContent = seg.text;
+        container.appendChild(strong);
+      } else {
+        container.appendChild(document.createTextNode(seg.text));
+      }
+    });
+  });
 }
 
 function getRequiredPresetIdFromMetadata(properties = {}) {
@@ -187,7 +191,7 @@ async function initPresets() {
 }
 
 function renderPresetOptions(allowedPresetId = null, isCompleted = false) {
-  presetSelect.innerHTML = '';
+  presetSelect.replaceChildren();
 
   if (isCompleted) {
     const opt = document.createElement('option');
@@ -214,7 +218,7 @@ function renderPresetOptions(allowedPresetId = null, isCompleted = false) {
 
 function clearActiveStampUI() {
   activePreset = null;
-  dynamicFieldsEl.innerHTML = '';
+  dynamicFieldsEl.replaceChildren();
   dynamicFieldsEl.hidden = true;
   stampText.value = '';
   setStampBoxVisible(false);
@@ -231,7 +235,7 @@ function selectPreset(presetId) {
   if (!activePreset) return;
 
   activeColor = activePreset.color || '#15803d';
-  dynamicFieldsEl.innerHTML = '';
+  dynamicFieldsEl.replaceChildren();
 
   const fields = activePreset.fields || [];
   dynamicFieldsEl.hidden = fields.length === 0;
@@ -280,7 +284,7 @@ function rebuildTemplateFromFields() {
 }
 
 function syncPreview() {
-  stampBox.innerHTML = renderFormattedHtml(stampText.value);
+  renderFormattedNodes(stampBox, stampText.value);
   stampBox.style.borderColor = activeColor;
   stampBox.style.color = activeColor;
 }
@@ -342,7 +346,7 @@ async function refreshFolderModalView() {
   const current = modalFolderTrail[modalFolderTrail.length - 1];
   folderCurrentLabel.textContent = `Aktuell: ${current.name}`;
 
-  folderBreadcrumbs.innerHTML = '';
+  folderBreadcrumbs.replaceChildren();
   modalFolderTrail.forEach((crumb, idx) => {
     if (idx > 0) {
       const sep = document.createElement('span');
@@ -360,7 +364,7 @@ async function refreshFolderModalView() {
     folderBreadcrumbs.appendChild(btn);
   });
 
-  folderListEl.innerHTML = '';
+  folderListEl.replaceChildren();
   folderEmptyHint.hidden = true;
 
   try {
@@ -373,7 +377,15 @@ async function refreshFolderModalView() {
     folders.forEach(folder => {
       const li = document.createElement('li');
       li.className = 'folder-item';
-      li.innerHTML = `<span>📁 ${folder.name}</span><span>›</span>`;
+
+      const nameSpan = document.createElement('span');
+      nameSpan.textContent = `📁 ${folder.name}`;
+
+      const arrowSpan = document.createElement('span');
+      arrowSpan.textContent = '›';
+
+      li.appendChild(nameSpan);
+      li.appendChild(arrowSpan);
       li.addEventListener('click', () => {
         modalFolderTrail.push({ id: folder.id, name: folder.name });
         refreshFolderModalView();
@@ -446,7 +458,7 @@ async function openPdfBuffer(arrayBuffer, fileName, existingDriveFile = false, p
   pdfJsDoc = await loadPdfDocument(originalPdfBytes);
 
   const pageSelect = document.getElementById('page-select');
-  pageSelect.innerHTML = '';
+  pageSelect.replaceChildren();
   for (let i = 1; i <= pdfJsDoc.numPages; i++) {
     const opt = document.createElement('option');
     opt.value = i;
@@ -649,7 +661,7 @@ window.addEventListener('mouseup', () => { isDragging = false; });
   await drive.init();
 
   if (drive.isDriveLaunch) {
-    emptyStateMsg.innerHTML = '<strong>Google Drive-Dokument wird geladen...</strong>';
+    emptyStateMsg.textContent = 'Google Drive-Dokument wird geladen...';
   }
   await initDriveSession({ silent: true });
 })();

@@ -5,14 +5,19 @@ const SCOPES = [
 ].join(' ');
 
 const REDIRECT_URI = `${window.location.origin}${window.location.pathname}`;
-const TOKEN_STORAGE_KEY = 'ipt_stamper_oauth_token';
 const SAVED_FOLDER_KEY = 'ipt_stamper_last_folder';
 
 export class DriveClient {
+  // Private in-memory fields (never exposed to sessionStorage, localStorage, or URL hashes)
+  #accessToken = null;
+  #tokenExpiresAt = 0;
+  #tokenClient = null;
+  #pendingResolve = null;
+  #pendingReject = null;
+
   constructor(clientId, onStatusChange) {
     this.clientId = clientId;
     this.onStatus = onStatusChange || (() => {});
-    this.accessToken = null;
     this.rawStateParam = null;
     this.fileId = null;
     this.targetFolderId = null;
@@ -23,15 +28,15 @@ export class DriveClient {
     this.userGroups = [];
 
     this._restoreSavedFolder();
-    this._parseUrlAndStorage();
+    this._parseLaunchState();
   }
 
   _restoreSavedFolder() {
     try {
       const saved = JSON.parse(localStorage.getItem(SAVED_FOLDER_KEY) || 'null');
-      if (saved && saved.id) {
+      if (saved && typeof saved.id === 'string' && /^[a-zA-Z0-9_-]+$/.test(saved.id)) {
         this.targetFolderId = saved.id;
-        this.targetFolderName = saved.name || saved.id;
+        this.targetFolderName = String(saved.name || saved.id);
       }
     } catch {
       // Ignore storage errors
@@ -39,11 +44,15 @@ export class DriveClient {
   }
 
   setTargetFolder(id, name) {
-    this.targetFolderId = id || null;
-    this.targetFolderName = id ? (name || id) : null;
+    const cleanId = id && /^[a-zA-Z0-9_-]+$/.test(id) ? id : null;
+    this.targetFolderId = cleanId;
+    this.targetFolderName = cleanId ? String(name || cleanId) : null;
     try {
-      if (id) {
-        localStorage.setItem(SAVED_FOLDER_KEY, JSON.stringify({ id: this.targetFolderId, name: this.targetFolderName }));
+      if (cleanId) {
+        localStorage.setItem(
+          SAVED_FOLDER_KEY,
+          JSON.stringify({ id: this.targetFolderId, name: this.targetFolderName })
+        );
       } else {
         localStorage.removeItem(SAVED_FOLDER_KEY);
       }
@@ -52,7 +61,6 @@ export class DriveClient {
     }
   }
 
-  // Accepts either a full Drive folder URL or a raw folder ID
   parseFolderIdFromInput(rawInput) {
     const trimmed = (rawInput || '').trim();
     if (!trimmed) return null;
@@ -64,17 +72,16 @@ export class DriveClient {
     return null;
   }
 
-  _parseUrlAndStorage() {
+  _parseLaunchState() {
     const queryParams = new URLSearchParams(window.location.search);
-    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
-
-    const stateParam = queryParams.get('state') || hashParams.get('state');
+    const stateParam = queryParams.get('state');
     if (stateParam) {
       this.rawStateParam = stateParam;
       try {
         const parsed = JSON.parse(stateParam);
-        this.fileId = parsed.ids?.[0] ?? null;
-        if (parsed.folderId) {
+        const rawFileId = parsed.ids?.[0] ?? null;
+        this.fileId = rawFileId && /^[a-zA-Z0-9_-]+$/.test(rawFileId) ? rawFileId : null;
+        if (parsed.folderId && /^[a-zA-Z0-9_-]+$/.test(parsed.folderId)) {
           this.targetFolderId = parsed.folderId;
         }
       } catch {
@@ -82,32 +89,12 @@ export class DriveClient {
       }
     }
 
-    const hashToken = hashParams.get('access_token');
-    const expiresIn = Number(hashParams.get('expires_in') || 3500);
-    if (hashToken) {
-      this.accessToken = hashToken;
-      sessionStorage.setItem(
-        TOKEN_STORAGE_KEY,
-        JSON.stringify({
-          token: hashToken,
-          expiresAt: Date.now() + (expiresIn - 60) * 1000
-        })
-      );
-
+    // Strip any leftover OAuth code/scope parameters from Drive's redirect URL
+    if (queryParams.has('code') || queryParams.has('scope') || queryParams.has('iss')) {
       const cleanUrl = this.rawStateParam
         ? `${REDIRECT_URI}?state=${encodeURIComponent(this.rawStateParam)}`
         : REDIRECT_URI;
       window.history.replaceState(null, '', cleanUrl);
-      return;
-    }
-
-    try {
-      const cached = JSON.parse(sessionStorage.getItem(TOKEN_STORAGE_KEY) || 'null');
-      if (cached && cached.token && cached.expiresAt > Date.now()) {
-        this.accessToken = cached.token;
-      }
-    } catch {
-      // Ignore storage errors
     }
   }
 
@@ -116,46 +103,76 @@ export class DriveClient {
   }
 
   get isAuthenticated() {
-    return Boolean(this.accessToken);
+    return Boolean(this.#accessToken && Date.now() < this.#tokenExpiresAt);
   }
 
-  async init() {}
+  init() {
+    return new Promise((resolve) => {
+      const setup = () => {
+        this.#tokenClient = window.google.accounts.oauth2.initTokenClient({
+          client_id: this.clientId,
+          scope: SCOPES,
+          callback: (resp) => {
+            if (resp.error || !resp.access_token) {
+              if (this.#pendingReject) {
+                this.#pendingReject(new Error(resp.error || 'token_error'));
+              }
+              return;
+            }
+            const expiresIn = Number(resp.expires_in || 3500);
+            this.#accessToken = resp.access_token;
+            this.#tokenExpiresAt = Date.now() + (expiresIn - 60) * 1000;
+            if (this.#pendingResolve) {
+              this.#pendingResolve(true);
+            }
+          },
+          error_callback: (err) => {
+            if (this.#pendingReject) {
+              this.#pendingReject(new Error(err?.type || 'popup_closed'));
+            }
+          }
+        });
+        resolve();
+      };
+
+      if (window.google?.accounts?.oauth2) {
+        setup();
+      } else {
+        window.addEventListener('load', setup, { once: true });
+      }
+    });
+  }
 
   requestToken({ silent = false } = {}) {
-    if (this.accessToken) {
-      return Promise.resolve(this.accessToken);
+    if (this.isAuthenticated) {
+      return Promise.resolve(true);
     }
-
-    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
-    const oauthError = hashParams.get('error');
-
-    if (silent && oauthError) {
-      return Promise.reject(new Error(oauthError));
-    }
-
-    const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
-    authUrl.searchParams.set('client_id', this.clientId);
-    authUrl.searchParams.set('redirect_uri', REDIRECT_URI);
-    authUrl.searchParams.set('response_type', 'token');
-    authUrl.searchParams.set('scope', SCOPES);
-    authUrl.searchParams.set('include_granted_scopes', 'true');
-    authUrl.searchParams.set('prompt', silent ? 'none' : 'consent');
-
-    if (this.rawStateParam) {
-      authUrl.searchParams.set('state', this.rawStateParam);
-    }
-
-    window.location.replace(authUrl.toString());
-    return new Promise(() => {});
+    return new Promise((resolve, reject) => {
+      this.#pendingResolve = resolve;
+      this.#pendingReject = reject;
+      this.#tokenClient.requestAccessToken({ prompt: silent ? '' : 'consent' });
+    });
   }
 
-  // Lists folders accessible to the app (drive.file scope)
+  async _authHeaders(extra = {}) {
+    if (!this.isAuthenticated) {
+      await this.requestToken({ silent: true });
+    }
+    return {
+      Authorization: `Bearer ${this.#accessToken}`,
+      ...extra
+    };
+  }
+
   async listFolders(parentId = null) {
     const queryParts = [
       "mimeType = 'application/vnd.google-apps.folder'",
       'trashed = false'
     ];
     if (parentId) {
+      if (!/^[a-zA-Z0-9_-]+$/.test(parentId)) {
+        throw new Error('Ungültige Ordner-ID.');
+      }
       queryParts.push(`'${parentId}' in parents`);
     }
 
@@ -168,23 +185,19 @@ export class DriveClient {
     url.searchParams.set('includeItemsFromAllDrives', 'true');
 
     const res = await fetch(url.toString(), {
-      headers: { Authorization: `Bearer ${this.accessToken}` }
+      headers: await this._authHeaders()
     });
-    if (res.status === 401) {
-      this._clearTokenAndReauth();
-    }
     if (!res.ok) throw new Error(`Ordner konnten nicht geladen werden (${res.status})`);
     const data = await res.json();
     return data.files || [];
   }
 
-  // Creates a new folder in Drive (automatically granted full drive.file access)
   async createFolder(name, parentId = null) {
     const metadata = {
-      name,
+      name: String(name).trim(),
       mimeType: 'application/vnd.google-apps.folder'
     };
-    if (parentId) {
+    if (parentId && /^[a-zA-Z0-9_-]+$/.test(parentId)) {
       metadata.parents = [parentId];
     }
 
@@ -192,10 +205,7 @@ export class DriveClient {
       'https://www.googleapis.com/drive/v3/files?supportsAllDrives=true&fields=id,name',
       {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${this.accessToken}`,
-          'Content-Type': 'application/json'
-        },
+        headers: await this._authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(metadata)
       }
     );
@@ -216,11 +226,8 @@ export class DriveClient {
     if (this.userEmail) return this.userEmail;
     const res = await fetch(
       'https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)',
-      { headers: { Authorization: `Bearer ${this.accessToken}` } }
+      { headers: await this._authHeaders() }
     );
-    if (res.status === 401) {
-      this._clearTokenAndReauth();
-    }
     if (!res.ok) return '';
     const data = await res.json();
     this.userEmail = data.user?.emailAddress || '';
@@ -229,16 +236,17 @@ export class DriveClient {
 
   async fetchUserGroups(email = this.userEmail) {
     if (!email) return [];
+    const safeEmail = email.replaceAll("'", '');
     const groups = new Set();
     let pageToken = '';
 
     do {
       const url = new URL('https://cloudidentity.googleapis.com/v1/groups/-/memberships:searchDirectGroups');
-      url.searchParams.set('query', `member_key_id == '${email}'`);
+      url.searchParams.set('query', `member_key_id == '${safeEmail}'`);
       if (pageToken) url.searchParams.set('pageToken', pageToken);
 
       const res = await fetch(url.toString(), {
-        headers: { Authorization: `Bearer ${this.accessToken}` }
+        headers: await this._authHeaders()
       });
 
       if (!res.ok) {
@@ -261,11 +269,8 @@ export class DriveClient {
   async fetchFileMetadata(fileId = this.fileId) {
     const res = await fetch(
       `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,name,mimeType,properties&supportsAllDrives=true`,
-      { headers: { Authorization: `Bearer ${this.accessToken}` } }
+      { headers: await this._authHeaders() }
     );
-    if (res.status === 401) {
-      this._clearTokenAndReauth();
-    }
     if (!res.ok) throw new Error(`Metadaten konnten nicht geladen werden (${res.status})`);
     const meta = await res.json();
     this.fileName = meta.name;
@@ -278,7 +283,7 @@ export class DriveClient {
     const meta = await this.fetchFileMetadata(fileId);
     const res = await fetch(
       `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`,
-      { headers: { Authorization: `Bearer ${this.accessToken}` } }
+      { headers: await this._authHeaders() }
     );
     if (!res.ok) throw new Error(`PDF konnte nicht von Drive geladen werden (${res.status})`);
     const arrayBuffer = await res.arrayBuffer();
@@ -297,11 +302,11 @@ export class DriveClient {
       mimeType: 'application/pdf',
       properties: newProperties
     };
-    if (folderId) {
+    if (folderId && /^[a-zA-Z0-9_-]+$/.test(folderId)) {
       metadata.parents = [folderId];
     }
 
-    const boundary = 'ipt_stamper_boundary_' + Date.now();
+    const boundary = 'ipt_stamper_boundary_' + crypto.randomUUID();
     const encoder = new TextEncoder();
 
     const part1 = encoder.encode(
@@ -323,17 +328,13 @@ export class DriveClient {
       'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,name,properties',
       {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${this.accessToken}`,
+        headers: await this._authHeaders({
           'Content-Type': `multipart/related; boundary=${boundary}`
-        },
+        }),
         body: multipartBody
       }
     );
 
-    if (res.status === 401) {
-      this._clearTokenAndReauth();
-    }
     if (!res.ok) {
       const errText = await res.text();
       throw new Error(`Drive-Upload fehlgeschlagen (${res.status}): ${errText}`);
@@ -355,16 +356,10 @@ export class DriveClient {
       `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fileId)}?uploadType=media&supportsAllDrives=true`,
       {
         method: 'PATCH',
-        headers: {
-          Authorization: `Bearer ${this.accessToken}`,
-          'Content-Type': 'application/pdf'
-        },
+        headers: await this._authHeaders({ 'Content-Type': 'application/pdf' }),
         body: pdfBytes
       }
     );
-    if (mediaRes.status === 401) {
-      this._clearTokenAndReauth();
-    }
     if (!mediaRes.ok) {
       const errText = await mediaRes.text();
       throw new Error(`Drive-Upload fehlgeschlagen (${mediaRes.status}): ${errText}`);
@@ -375,10 +370,7 @@ export class DriveClient {
         `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,properties&supportsAllDrives=true`,
         {
           method: 'PATCH',
-          headers: {
-            Authorization: `Bearer ${this.accessToken}`,
-            'Content-Type': 'application/json'
-          },
+          headers: await this._authHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({ properties: newProperties })
         }
       );
@@ -391,11 +383,5 @@ export class DriveClient {
     }
 
     return this.properties;
-  }
-
-  _clearTokenAndReauth() {
-    this.accessToken = null;
-    sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-    this.requestToken({ silent: true });
   }
 }
