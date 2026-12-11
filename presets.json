@@ -11,7 +11,6 @@
     "name": "Konto zuweisen",
     "color": "#1d4ed8",
     "allowedUsers": [
-      "michael.wachter@ipt.ch"
     ],
     "allowedGroups": [
       "fa@ipt.ch"
@@ -24,7 +23,7 @@
         "placeholder": "z.B. 4200"
       }
     ],
-    "template": "**Kontonummer:**\n{{konto}}\n{{datum}} {{visum}}"
+    "template": "**Kontonummer: {{konto}}**\n{{datum}} {{visum}}"
   },
   {
     "id": "approve",
